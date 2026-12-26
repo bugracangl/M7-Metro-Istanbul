@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
 export type FrameUpdateCallback = (deltaTime: number, fps: number) => void;
 
@@ -9,6 +13,11 @@ export class GameEngine {
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   public readonly renderer: THREE.WebGLRenderer;
+
+  private readonly hdrTarget: THREE.WebGLRenderTarget;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly outputPass: OutputPass;
 
   private readonly updateCallbacks: FrameUpdateCallback[] = [];
   private animationFrameId = 0;
@@ -24,6 +33,7 @@ export class GameEngine {
 
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
 
     this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 250);
 
@@ -34,12 +44,33 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.localClippingEnabled = true;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
+
+    // Explicit HalfFloatType MSAA render target preserves HDR > 1.0 values for selective optical bloom
+    const samples = this.renderer.capabilities.isWebGL2
+      ? Math.min(4, this.renderer.capabilities.maxSamples || 0)
+      : 0;
+    this.hdrTarget = new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+      samples,
+    });
+
+    this.composer = new EffectComposer(this.renderer, this.hdrTarget);
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    // Subtle high-threshold bloom: soft halo on ceiling LEDs, PAKS coves & train headlights without blurring signage
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.2, 0.26, 0.92);
+    this.composer.addPass(this.bloomPass);
+
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.outputPass);
 
     container.appendChild(this.renderer.domElement);
     window.addEventListener('resize', this.handleResize);
@@ -71,16 +102,25 @@ export class GameEngine {
   public dispose(): void {
     this.stop();
     window.removeEventListener('resize', this.handleResize);
+    this.bloomPass.dispose();
+    this.outputPass.dispose();
+    this.composer.dispose();
+    this.hdrTarget.dispose();
     this.renderer.dispose();
   }
 
   private readonly handleResize = (): void => {
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
   };
 
   private readonly tick = (timestamp: number): void => {
@@ -102,7 +142,7 @@ export class GameEngine {
       this.updateCallbacks[i](deltaTime, this.currentFps);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
     this.animationFrameId = requestAnimationFrame(this.tick);
   };
 }

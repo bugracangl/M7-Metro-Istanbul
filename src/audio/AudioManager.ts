@@ -47,9 +47,20 @@ export class AudioManager {
 
   private railDistanceAcc = 0;
   private warningBeepTimer = 0;
+  private lastSpeedRatio = 0;
+
+  private readonly handleUserGesture = (): void => {
+    if (!this.ctx || this.ctx.state !== 'running') {
+      this.unlock();
+    }
+  };
 
   constructor() {
     this.loadPreferences();
+    // Capture-phase gesture listeners ensure AudioContext creates/resumes even if UI cards stopPropagation
+    window.addEventListener('pointerdown', this.handleUserGesture, { capture: true, passive: true });
+    window.addEventListener('click', this.handleUserGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', this.handleUserGesture, { capture: true, passive: true });
   }
 
   public getVolume(): number {
@@ -65,6 +76,9 @@ export class AudioManager {
     if (Math.abs(this.volume - clamped) < 1e-4) return;
     this.volume = clamped;
     this.savePreferences();
+    if (clamped > 0 && !this.muted) {
+      this.ensureRunning();
+    }
     this.applyMasterGain();
     this.notify();
   }
@@ -73,6 +87,9 @@ export class AudioManager {
     if (this.muted === muted) return;
     this.muted = muted;
     this.savePreferences();
+    if (!muted) {
+      this.ensureRunning();
+    }
     this.applyMasterGain();
     this.notify();
   }
@@ -96,18 +113,19 @@ export class AudioManager {
       this.ctx = new AudioCtor();
       this.buildGraph(this.ctx);
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {
-        // Ignore browser autoplay rejection outside user gesture
-      });
-    }
+    this.ensureRunning();
   }
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    if (!paused) {
+      this.ensureRunning();
+    }
     if (!this.ctx || !this.playStateGain) return;
     const now = this.ctx.currentTime;
-    this.playStateGain.gain.setTargetAtTime(paused ? 0 : 1, now, 0.04);
+    const gainParam = this.playStateGain.gain;
+    gainParam.cancelScheduledValues(now);
+    gainParam.setTargetAtTime(paused ? 0 : 1, now, 0.035);
     if (paused) {
       this.warningBeepTimer = 0;
     }
@@ -122,6 +140,7 @@ export class AudioManager {
       this.activeVoiceSource = null;
       this.activeVoiceGain = null;
       try {
+        gain.gain.cancelScheduledValues(now);
         gain.gain.setTargetAtTime(0, now, 0.015);
         src.stop(now + 0.05);
       } catch {
@@ -131,6 +150,7 @@ export class AudioManager {
   }
 
   public playTurnstileBeep(): void {
+    this.unlock();
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
 
@@ -144,11 +164,12 @@ export class AudioManager {
     osc2.frequency.setValueAtTime(3675, now);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.18, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+    gain.gain.linearRampToValueAtTime(0.38, now + 0.006);
+    gain.gain.setValueAtTime(0.35, now + 0.085);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.145);
 
     const osc2Gain = this.ctx.createGain();
-    osc2Gain.gain.value = 0.22;
+    osc2Gain.gain.value = 0.24;
 
     osc1.connect(gain);
     osc2.connect(osc2Gain);
@@ -157,13 +178,14 @@ export class AudioManager {
 
     osc1.start(now);
     osc2.start(now);
-    osc1.stop(now + 0.13);
-    osc2.stop(now + 0.13);
+    osc1.stop(now + 0.155);
+    osc2.stop(now + 0.155);
   }
 
   public playDoorPneumaticHiss(zone: PlayerZone): void {
     if (!this.ctx || !this.sfxGain || !this.whiteNoiseBuffer) return;
-    const zoneGain = zone === 'TRAIN' ? 0.22 : zone === 'PLATFORM' ? 0.16 : 0.02;
+    this.ensureRunning();
+    const zoneGain = zone === 'TRAIN' ? 0.34 : zone === 'PLATFORM' ? 0.26 : 0.04;
     if (zoneGain <= 0.01) return;
 
     const now = this.ctx.currentTime;
@@ -173,13 +195,13 @@ export class AudioManager {
     src.buffer = this.whiteNoiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(2100, now);
-    filter.frequency.exponentialRampToValueAtTime(950, now + 0.85);
-    filter.Q.value = 1.2;
+    filter.frequency.setValueAtTime(2200, now);
+    filter.frequency.exponentialRampToValueAtTime(980, now + 0.85);
+    filter.Q.value = 1.1;
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(zoneGain, now + 0.06);
+    gain.gain.linearRampToValueAtTime(zoneGain, now + 0.05);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
 
     src.connect(filter);
@@ -192,9 +214,9 @@ export class AudioManager {
     const thump = this.ctx.createOscillator();
     const thumpGain = this.ctx.createGain();
     thump.type = 'sine';
-    thump.frequency.setValueAtTime(115, now);
+    thump.frequency.setValueAtTime(118, now);
     thump.frequency.exponentialRampToValueAtTime(48, now + 0.11);
-    thumpGain.gain.setValueAtTime(zoneGain * 0.65, now);
+    thumpGain.gain.setValueAtTime(zoneGain * 0.72, now);
     thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
     thump.connect(thumpGain);
     thumpGain.connect(this.sfxGain);
@@ -204,7 +226,8 @@ export class AudioManager {
 
   public playApproachingAnnouncement(station: StationData, zone: PlayerZone): void {
     if (!this.ctx || !this.paInputGain) return;
-    const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.35 : 0;
+    this.ensureRunning();
+    const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.65 : 0;
     if (paLevel <= 0) return;
 
     const idx = String(station.index).padStart(2, '0');
@@ -215,7 +238,8 @@ export class AudioManager {
 
   public playArrivalAnnouncement(station: StationData, zone: PlayerZone): void {
     if (!this.ctx || !this.paInputGain) return;
-    const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.65 : 0.1;
+    this.ensureRunning();
+    const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.85 : 0.25;
 
     const idx = String(station.index).padStart(2, '0');
     const arrFile = `${idx}_arrival.mp3`;
@@ -235,16 +259,19 @@ export class AudioManager {
 
     const now = this.ctx.currentTime;
     const s = Math.max(0, Math.min(1, telemetry.speedRatio));
-    const accel = telemetry.accelMps2;
+    const inferredAccel =
+      deltaTime > 1e-4 ? ((s - this.lastSpeedRatio) * VMAX_MPS) / deltaTime : 0;
+    this.lastSpeedRatio = s;
+    const accel = Math.abs(telemetry.accelMps2) > 0.02 ? telemetry.accelMps2 : inferredAccel;
 
-    // Spatial attenuation by player zone
-    let zoneMix = 0.03;
+    // Spatial attenuation by player zone (audible train approach/departure from platform)
+    let zoneMix = 0.04;
     if (playerZone === 'TRAIN') {
       zoneMix = 1.0;
     } else if (playerZone === 'PLATFORM') {
       const dist = Math.abs(telemetry.trainZ);
-      const prox = Math.max(0, 1 - dist / 135);
-      zoneMix = prox * prox * 0.36;
+      const prox = Math.max(0, 1 - dist / 145);
+      zoneMix = Math.pow(prox, 1.5) * 0.62;
     }
 
     // --- Hyundai Rotem IGBT VVVF Traction Inverter Pitch & Load Curve ---
@@ -255,7 +282,7 @@ export class AudioManager {
     if (s >= 0.012) {
       const isAccel = accel > 0.12;
       const isBraking = accel < -0.12;
-      const loadFactor = isAccel ? 1.0 : isBraking ? 0.88 : 0.42;
+      const loadFactor = isAccel ? 1.0 : isBraking ? 0.92 : 0.55;
 
       if (s < 0.12) {
         // Stage 1: Asynchronous PWM startup whine
@@ -275,14 +302,14 @@ export class AudioManager {
       }
 
       const fadeEdge = Math.min(1, (s - 0.012) / 0.04);
-      vvvfGainTarget = 0.125 * loadFactor * fadeEdge * zoneMix;
+      vvvfGainTarget = 0.28 * loadFactor * fadeEdge * zoneMix;
     }
 
     this.vvvfOsc1.frequency.setTargetAtTime(baseFreq, now, 0.035);
     this.vvvfOsc2.frequency.setTargetAtTime(baseFreq * 1.0045, now, 0.035);
     this.vvvfSubOsc.frequency.setTargetAtTime(carrierFreq, now, 0.04);
     this.vvvfFilter.frequency.setTargetAtTime(
-      playerZone === 'TRAIN' ? 750 + s * 1550 : 520 + s * 750,
+      playerZone === 'TRAIN' ? 920 + s * 1850 : 620 + s * 980,
       now,
       0.05,
     );
@@ -290,13 +317,13 @@ export class AudioManager {
 
     // --- Tunnel Airflow & Rolling Rumble ---
     const rumbleCutoff =
-      playerZone === 'TRAIN' ? 110 + s * 620 : 85 + s * 320;
-    const rumbleLevel = Math.pow(s, 1.2) * 0.26 * zoneMix;
+      playerZone === 'TRAIN' ? 125 + s * 680 : 95 + s * 360;
+    const rumbleLevel = Math.pow(s, 1.15) * 0.34 * zoneMix;
     this.rumbleFilter.frequency.setTargetAtTime(rumbleCutoff, now, 0.05);
     this.rumbleGain.gain.setTargetAtTime(rumbleLevel, now, 0.05);
 
-    // --- Constant Quiet Cabin HVAC Hum ---
-    const hvacLevel = playerZone === 'TRAIN' ? 0.022 : playerZone === 'PLATFORM' ? 0.008 : 0.005;
+    // --- Constant Quiet Cabin & Station HVAC Ambience ---
+    const hvacLevel = playerZone === 'TRAIN' ? 0.035 : playerZone === 'PLATFORM' ? 0.016 : 0.01;
     this.hvacGain.gain.setTargetAtTime(hvacLevel, now, 0.12);
 
     // --- Speed-Linked Bogie Rail Joint Double-Click ("ta-dum") ---
@@ -313,7 +340,7 @@ export class AudioManager {
       this.warningBeepTimer -= deltaTime;
       if (this.warningBeepTimer <= 0) {
         this.warningBeepTimer = 0.34;
-        const warnVol = playerZone === 'TRAIN' ? 0.14 : 0.11;
+        const warnVol = playerZone === 'TRAIN' ? 0.28 : 0.22;
         this.playDoorWarningPulse(warnVol);
       }
     } else {
@@ -322,6 +349,9 @@ export class AudioManager {
   }
 
   public dispose(): void {
+    window.removeEventListener('pointerdown', this.handleUserGesture, { capture: true });
+    window.removeEventListener('click', this.handleUserGesture, { capture: true });
+    window.removeEventListener('keydown', this.handleUserGesture, { capture: true });
     this.stopAnnouncements();
     if (this.ctx) {
       void this.ctx.close();
@@ -329,47 +359,68 @@ export class AudioManager {
     }
   }
 
+  private ensureRunning(): void {
+    if (!this.ctx) return;
+    const state = this.ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      this.ctx.resume().catch(() => {
+        // Ignore browser autoplay rejection outside user gesture
+      });
+    }
+  }
+
   private buildGraph(ctx: AudioContext): void {
     this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = this.muted ? 0 : this.volume;
+
     this.playStateGain = ctx.createGain();
     this.playStateGain.gain.value = this.paused ? 0 : 1;
 
-    this.playStateGain.connect(this.masterGain);
+    // Gentle master safety limiter prevents clipping when PA, VVVF, and SFX stack, while preserving true 0 mute at masterGain
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -4;
+    limiter.knee.value = 12;
+    limiter.ratio.value = 4;
+    limiter.attack.value = 0.005;
+    limiter.release.value = 0.12;
+
+    this.playStateGain.connect(limiter);
+    limiter.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
-    this.applyMasterGain();
 
     // Direct SFX bus
     this.sfxGain = ctx.createGain();
     this.sfxGain.gain.value = 1.0;
     this.sfxGain.connect(this.playStateGain);
 
-    // --- Cabin PA Speaker Filter Chain (HPF 320 Hz -> Presence -> LPF 3800 Hz -> Dry + Metallic Cabin Convolver) ---
+    // --- Cabin PA Speaker Filter Chain (HPF 180 Hz -> Presence 2.2 kHz -> LPF 5.8 kHz -> Dry + Tight Cabin Reverb) ---
+    // Wide enough to preserve Turkish speech body/sibilants & F4 chime clarity while retaining authentic PA speaker character
     this.paInputGain = ctx.createGain();
-    this.paInputGain.gain.value = 0.95;
+    this.paInputGain.gain.value = 1.35;
 
     const hpf = ctx.createBiquadFilter();
     hpf.type = 'highpass';
-    hpf.frequency.value = 320;
-    hpf.Q.value = 0.7;
+    hpf.frequency.value = 180;
+    hpf.Q.value = 0.65;
 
     const presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
-    presence.frequency.value = 1450;
-    presence.Q.value = 1.1;
-    presence.gain.value = 2.5;
+    presence.frequency.value = 2200;
+    presence.Q.value = 0.9;
+    presence.gain.value = 3.5;
 
     const lpf = ctx.createBiquadFilter();
     lpf.type = 'lowpass';
-    lpf.frequency.value = 3800;
-    lpf.Q.value = 0.8;
+    lpf.frequency.value = 5800;
+    lpf.Q.value = 0.7;
 
     const dryGain = ctx.createGain();
-    dryGain.gain.value = 0.82;
+    dryGain.gain.value = 0.95;
 
     const convolver = ctx.createConvolver();
-    convolver.buffer = this.createMetallicCabinImpulse(ctx, 0.38);
+    convolver.buffer = this.createMetallicCabinImpulse(ctx, 0.32);
     const wetGain = ctx.createGain();
-    wetGain.gain.value = 0.22;
+    wetGain.gain.value = 0.16;
 
     this.paInputGain.connect(hpf);
     hpf.connect(presence);
@@ -390,8 +441,8 @@ export class AudioManager {
 
     this.vvvfFilter = ctx.createBiquadFilter();
     this.vvvfFilter.type = 'lowpass';
-    this.vvvfFilter.frequency.value = 900;
-    this.vvvfFilter.Q.value = 1.4;
+    this.vvvfFilter.frequency.value = 1000;
+    this.vvvfFilter.Q.value = 1.3;
 
     this.vvvfOsc1 = ctx.createOscillator();
     this.vvvfOsc1.type = 'sine';
@@ -401,13 +452,13 @@ export class AudioManager {
     this.vvvfOsc2.type = 'triangle';
     this.vvvfOsc2.frequency.value = 181;
     const osc2Gain = ctx.createGain();
-    osc2Gain.gain.value = 0.45;
+    osc2Gain.gain.value = 0.48;
 
     this.vvvfSubOsc = ctx.createOscillator();
     this.vvvfSubOsc.type = 'sine';
     this.vvvfSubOsc.frequency.value = 540;
     const subGain = ctx.createGain();
-    subGain.gain.value = 0.28;
+    subGain.gain.value = 0.3;
 
     this.vvvfOsc1.connect(this.vvvfFilter);
     this.vvvfOsc2.connect(osc2Gain);
@@ -429,7 +480,7 @@ export class AudioManager {
 
     this.rumbleFilter = ctx.createBiquadFilter();
     this.rumbleFilter.type = 'lowpass';
-    this.rumbleFilter.frequency.value = 140;
+    this.rumbleFilter.frequency.value = 150;
     this.rumbleFilter.Q.value = 0.7;
 
     this.rumbleGain = ctx.createGain();
@@ -483,9 +534,9 @@ export class AudioManager {
       const data = buffer.getChannelData(ch);
       for (let i = 0; i < length; i++) {
         const t = i / length;
-        const decay = Math.pow(1 - t, 3.2);
-        const earlyTap = i === 420 || i === 980 || i === 1640 ? 0.5 : 0;
-        data[i] = ((Math.random() * 2 - 1) * 0.45 + earlyTap) * decay;
+        const decay = Math.pow(1 - t, 3.4);
+        const earlyTap = i === 380 || i === 890 || i === 1480 ? 0.45 : 0;
+        data[i] = ((Math.random() * 2 - 1) * 0.42 + earlyTap) * decay;
       }
     }
     return buffer;
@@ -493,6 +544,7 @@ export class AudioManager {
 
   private async runAnnouncementSequence(files: string[], paLevel: number): Promise<void> {
     if (!this.ctx || !this.paInputGain) return;
+    this.ensureRunning();
     this.stopAnnouncements();
     const token = this.announcementToken;
 
@@ -501,7 +553,7 @@ export class AudioManager {
 
     // 1. Play M7 3-note electric-piano chime through PA
     this.scheduleM7Chime(paLevel);
-    await this.waitMs(1480);
+    await this.waitMs(1420);
     if (token !== this.announcementToken) return;
 
     // 2. Play each decoded MP3 clip sequentially
@@ -514,7 +566,7 @@ export class AudioManager {
       if (token !== this.announcementToken) return;
 
       if (i < bufferPromises.length - 1) {
-        await this.waitMs(280);
+        await this.waitMs(260);
         if (token !== this.announcementToken) return;
       }
     }
@@ -527,7 +579,7 @@ export class AudioManager {
     const notes = [349.23, 440.0, 523.25]; // F4 -> A4 -> C5
 
     for (let i = 0; i < notes.length; i++) {
-      const start = now + i * 0.34;
+      const start = now + i * 0.32;
       const freq = notes[i];
 
       const osc1 = this.ctx.createOscillator();
@@ -539,11 +591,11 @@ export class AudioManager {
       osc1.frequency.setValueAtTime(freq, start);
       osc2.type = 'triangle';
       osc2.frequency.setValueAtTime(freq * 2, start);
-      overtoneGain.gain.setValueAtTime(0.24, start);
+      overtoneGain.gain.setValueAtTime(0.28, start);
       overtoneGain.gain.exponentialRampToValueAtTime(0.01, start + 0.45);
 
       noteGain.gain.setValueAtTime(0.0001, start);
-      noteGain.gain.linearRampToValueAtTime(0.24 * paLevel, start + 0.018);
+      noteGain.gain.linearRampToValueAtTime(0.46 * paLevel, start + 0.016);
       noteGain.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
 
       osc1.connect(noteGain);
@@ -568,11 +620,12 @@ export class AudioManager {
         resolve();
         return;
       }
+      this.ensureRunning();
       const source = this.ctx.createBufferSource();
       source.buffer = buffer;
 
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.92 * paLevel;
+      gain.gain.value = 1.15 * paLevel;
 
       source.connect(gain);
       gain.connect(this.paInputGain);
@@ -610,7 +663,13 @@ export class AudioManager {
         if (!arrayBuf || !this.ctx) return null;
         return this.ctx.decodeAudioData(arrayBuf.slice(0));
       })
-      .catch(() => null);
+      .catch(() => null)
+      .then((decoded) => {
+        if (!decoded) {
+          this.bufferCache.delete(filename);
+        }
+        return decoded;
+      });
 
     this.bufferCache.set(filename, promise);
     return promise;
@@ -624,9 +683,9 @@ export class AudioManager {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(145, t);
+      osc.frequency.setValueAtTime(148, t);
       osc.frequency.exponentialRampToValueAtTime(52, t + 0.065);
-      gain.gain.setValueAtTime(0.055 * intensity, t);
+      gain.gain.setValueAtTime(0.11 * intensity, t);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
       osc.connect(gain);
       gain.connect(this.sfxGain);
@@ -638,24 +697,40 @@ export class AudioManager {
   private playDoorWarningPulse(level: number): void {
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const osc2Gain = this.ctx.createGain();
     const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(980, now);
+
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(980, now);
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(1960, now);
+    osc2Gain.gain.value = 0.22;
+
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(level, now + 0.01);
-    gain.gain.setValueAtTime(level, now + 0.12);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
-    osc.connect(gain);
+    gain.gain.linearRampToValueAtTime(level, now + 0.008);
+    gain.gain.setValueAtTime(level, now + 0.125);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.155);
+
+    osc1.connect(gain);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(gain);
     gain.connect(this.sfxGain);
-    osc.start(now);
-    osc.stop(now + 0.16);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.165);
+    osc2.stop(now + 0.165);
   }
 
   private applyMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
     const target = this.muted ? 0 : this.volume;
-    this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.025);
+    const gainParam = this.masterGain.gain;
+    gainParam.cancelScheduledValues(now);
+    gainParam.setTargetAtTime(target, now, 0.02);
   }
 
   private waitMs(ms: number): Promise<void> {

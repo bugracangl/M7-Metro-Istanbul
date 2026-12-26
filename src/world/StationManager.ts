@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { InteractionSystem } from '../core/InteractionSystem';
 import type { PlayerController } from '../core/PlayerController';
 import { M7_STATIONS } from '../data/stations';
@@ -9,6 +8,12 @@ import { StationBuilder, type BuiltStation, type PaksSide } from './StationBuild
 
 export type StationLoadMode = 'initial' | 'preserve' | 'inTrain';
 
+const STATION_ENV_INTENSITY = 0.86;
+const TUNNEL_ENV_INTENSITY = 0.22;
+const STATION_HEMI_INTENSITY = 0.62;
+const TUNNEL_HEMI_INTENSITY = 0.16;
+const STATION_KEY_INTENSITY = 0.58;
+
 export class StationManager {
   private readonly signage: SignageGenerator;
   private readonly builder: StationBuilder;
@@ -17,7 +22,7 @@ export class StationManager {
   private hemiLight!: THREE.HemisphereLight;
   private keyDirLight!: THREE.DirectionalLight;
   private activeStation: BuiltStation | null = null;
-  private envTexture: THREE.Texture | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -35,25 +40,93 @@ export class StationManager {
     this.loadStation(this.metroState.currentStationIndex, 'initial');
   }
 
-  private setupEnvironmentAndLighting(renderer: THREE.WebGLRenderer): void {
-    this.scene.background = new THREE.Color('#0c0f15');
-    this.scene.fog = new THREE.Fog('#0c0f15', 56, 118);
+  private createSubwayEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color('#141922');
 
-    // One-time PMREM RoomEnvironment bake for realistic reflections on granite, brushed aluminum & glass
+    const tempGeos: THREE.BufferGeometry[] = [];
+    const tempMats: THREE.Material[] = [];
+    const addPanel = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      color: THREE.ColorRepresentation | THREE.Color,
+    ): void => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const mat = new THREE.MeshBasicMaterial({
+        color: color instanceof THREE.Color ? color : new THREE.Color(color),
+        toneMapped: false,
+      });
+      tempGeos.push(geo);
+      tempMats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      envScene.add(mesh);
+    };
+
+    // Underground architectural hall shell for physically grounded reflections
+    // Ceiling plenum (dark contrast between glowing LED boxes)
+    addPanel(16, 0.2, 44, 0, 4.4, 0, '#141922');
+    // Reflective floor bounce
+    addPanel(16, 0.2, 44, 0, -3.2, 0, '#303742');
+    // Left & right gray composite side cladding walls
+    addPanel(0.2, 7.6, 44, -7.8, 0.6, 0, '#626B78');
+    addPanel(0.2, 7.6, 44, 7.8, 0.6, 0, '#626B78');
+    // Dark lower wall skirting/plinth & end walls
+    addPanel(0.24, 1.8, 44, -7.65, -2.1, 0, '#1C212A');
+    addPanel(0.24, 1.8, 44, 7.65, -2.1, 0, '#1C212A');
+    addPanel(16, 7.6, 0.2, 0, 0.6, -21.8, '#4A5260');
+    addPanel(16, 7.6, 0.2, 0, 0.6, 21.8, '#4A5260');
+
+    // Crisp HDR overhead square LED light-boxes (gives authentic subway reflections on granite & PAKS)
+    const ledHdrColor = new THREE.Color(4.4, 4.7, 5.2);
+    for (let z = -17.5; z <= 17.5; z += 5.0) {
+      addPanel(1.35, 0.12, 1.35, -3.4, 4.15, z, ledHdrColor);
+      addPanel(1.35, 0.12, 1.35, 3.4, 4.15, z, ledHdrColor);
+      if (Math.abs(z) <= 10.5) {
+        addPanel(1.35, 0.12, 1.35, 0, 4.15, z + 2.5, ledHdrColor);
+      }
+    }
+
+    // Continuous linear HDR white PAKS cove light strips on left & right walls
+    const coveHdrColor = new THREE.Color(3.6, 3.9, 4.4);
+    addPanel(0.25, 0.18, 40, -6.9, 3.15, 0, coveHdrColor);
+    addPanel(0.25, 0.18, 40, 6.9, 3.15, 0, coveHdrColor);
+
+    // Subtle M7 ceiling acoustic accent reflections (warm gold, red, M7 pink)
+    addPanel(2.4, 0.08, 3.0, 0, 4.22, -13.0, '#A88224');
+    addPanel(2.4, 0.08, 3.0, 0, 4.22, 13.0, '#9E2A32');
+    addPanel(0.14, 0.32, 36, -7.5, 1.5, 0, '#B0708A');
+    addPanel(0.14, 0.32, 36, 7.5, 1.5, 0, '#B0708A');
+
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envTexture = pmrem.fromScene(roomEnv, 0.04).texture;
-    this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 0.46;
-    roomEnv.dispose();
+    const envTarget = pmrem.fromScene(envScene, 0.012);
+
+    for (const g of tempGeos) g.dispose();
+    for (const m of tempMats) m.dispose();
     pmrem.dispose();
 
-    // Balanced underground lighting rig (low dynamic light count for solid 60+ FPS)
-    this.hemiLight = new THREE.HemisphereLight('#e4eeff', '#252b36', 0.54);
+    return envTarget;
+  }
+
+  private setupEnvironmentAndLighting(renderer: THREE.WebGLRenderer): void {
+    this.scene.background = new THREE.Color('#0c0f15');
+    this.scene.fog = new THREE.Fog('#0c0f15', 58, 124);
+
+    // One-time procedural indoor subway light-box PMREM bake for crisp overhead LED reflections
+    this.envRenderTarget = this.createSubwayEnvironment(renderer);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = STATION_ENV_INTENSITY;
+
+    // Balanced underground lighting rig (persistent lights, zero light toggling at runtime)
+    this.hemiLight = new THREE.HemisphereLight('#e8f1ff', '#2e3542', STATION_HEMI_INTENSITY);
     this.hemiLight.position.set(0, 10, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyDirLight = new THREE.DirectionalLight('#fffaf2', 0.52);
+    this.keyDirLight = new THREE.DirectionalLight('#fffbf4', STATION_KEY_INTENSITY);
     this.keyDirLight.position.set(4, 12, -10);
     this.keyDirLight.castShadow = true;
     this.keyDirLight.shadow.mapSize.set(1024, 1024);
@@ -63,25 +136,35 @@ export class StationManager {
     this.keyDirLight.shadow.camera.right = 16;
     this.keyDirLight.shadow.camera.top = 18;
     this.keyDirLight.shadow.camera.bottom = -18;
-    this.keyDirLight.shadow.bias = -0.0006;
+    this.keyDirLight.shadow.bias = -0.0005;
     this.scene.add(this.keyDirLight);
 
     // Station local point lights move with the station root during tunnel treadmill scroll
     this.scene.add(this.stationLightRig);
 
-    const concourseLight = new THREE.PointLight('#f4f8ff', 7.5, 28, 1.4);
-    concourseLight.position.set(0, 7.8, -14);
-    this.stationLightRig.add(concourseLight);
-
-    const platformLights: Array<[number, number, number]> = [
-      [0, 3.35, -22],
-      [0, 3.35, 2],
-      [0, 3.35, 24],
+    const stationLights: Array<{
+      pos: [number, number, number];
+      color: string;
+      intensity: number;
+      distance: number;
+      decay: number;
+    }> = [
+      // Upper concourse main hall
+      { pos: [0, 7.8, -16.5], color: '#f5f9ff', intensity: 10.5, distance: 28, decay: 1.35 },
+      // Bright upper stairwell & mezzanine ceiling opening
+      { pos: [0.4, 7.65, -3.5], color: '#f5f9ff', intensity: 12.5, distance: 24, decay: 1.3 },
+      // Mid-stairwell & escalator descent fill
+      { pos: [0.4, 4.3, -1.2], color: '#f2f7ff', intensity: 9.2, distance: 19, decay: 1.35 },
+      // Platform north, stair landing center, and south zones
+      { pos: [0, 3.35, -24], color: '#eef4ff', intensity: 8.2, distance: 36, decay: 1.4 },
+      { pos: [0, 3.35, 5.5], color: '#f2f7ff', intensity: 8.8, distance: 32, decay: 1.38 },
+      { pos: [0, 3.35, 26], color: '#eef4ff', intensity: 8.2, distance: 36, decay: 1.4 },
     ];
-    for (const [lx, ly, lz] of platformLights) {
-      const pLight = new THREE.PointLight('#eef4ff', 6.5, 36, 1.45);
-      pLight.position.set(lx, ly, lz);
-      this.stationLightRig.add(pLight);
+
+    for (const cfg of stationLights) {
+      const pt = new THREE.PointLight(cfg.color, cfg.intensity, cfg.distance, cfg.decay);
+      pt.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
+      this.stationLightRig.add(pt);
     }
   }
 
@@ -189,12 +272,14 @@ export class StationManager {
 
     // Smoothly darken ambient lighting & pull fog closer when deep in tunnel away from station
     const k = 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 60, 160);
-    this.hemiLight.intensity = 0.12 + k * (0.54 - 0.12);
-    this.keyDirLight.intensity = k * 0.52;
-    this.scene.environmentIntensity = 0.16 + k * (0.46 - 0.16);
+    this.hemiLight.intensity =
+      TUNNEL_HEMI_INTENSITY + k * (STATION_HEMI_INTENSITY - TUNNEL_HEMI_INTENSITY);
+    this.keyDirLight.intensity = k * STATION_KEY_INTENSITY;
+    this.scene.environmentIntensity =
+      TUNNEL_ENV_INTENSITY + k * (STATION_ENV_INTENSITY - TUNNEL_ENV_INTENSITY);
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = 22 + k * (56 - 22);
-      this.scene.fog.far = 95 + k * (118 - 95);
+      this.scene.fog.near = 24 + k * (58 - 24);
+      this.scene.fog.far = 96 + k * (124 - 96);
     }
 
     this.activeStation?.update(deltaTime, scaledDeltaTime, foot, simSeconds);
@@ -206,7 +291,8 @@ export class StationManager {
       this.activeStation.dispose();
       this.activeStation = null;
     }
-    this.envTexture?.dispose();
-    this.envTexture = null;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    this.scene.environment = null;
   }
 }

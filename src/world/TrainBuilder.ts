@@ -123,20 +123,21 @@ export class TrainBuilder {
     const bodyWhiteMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: '#F4F6F8',
-        roughness: 0.32,
+        roughness: 0.28,
         metalness: 0.05,
-        clearcoat: 0.6,
-        clearcoatRoughness: 0.18,
-        envMapIntensity: 0.9,
+        clearcoat: 0.68,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 1.18,
       }),
     );
 
     const stripeMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: M7_COLORS.TRAIN_TURQUOISE,
-        roughness: 0.3,
+        roughness: 0.28,
         metalness: 0.05,
-        clearcoat: 0.5,
+        clearcoat: 0.58,
+        envMapIntensity: 1.08,
       }),
     );
 
@@ -147,6 +148,8 @@ export class TrainBuilder {
         opacity: 0.32,
         roughness: 0.05,
         metalness: 0.05,
+        clearcoat: 0.9,
+        envMapIntensity: 1.38,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -159,6 +162,8 @@ export class TrainBuilder {
         opacity: 0.28,
         roughness: 0.04,
         metalness: 0.05,
+        clearcoat: 0.9,
+        envMapIntensity: 1.35,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -207,9 +212,9 @@ export class TrainBuilder {
     const stainlessMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: '#D5DCE5',
-        roughness: 0.22,
-        metalness: 0.9,
-        envMapIntensity: 1.15,
+        roughness: 0.2,
+        metalness: 0.92,
+        envMapIntensity: 1.32,
       }),
     );
 
@@ -217,7 +222,7 @@ export class TrainBuilder {
       new THREE.MeshStandardMaterial({
         color: '#FFFFFF',
         emissive: '#F5FAFF',
-        emissiveIntensity: 1.6,
+        emissiveIntensity: 1.65,
         roughness: 0.2,
       }),
     );
@@ -242,10 +247,11 @@ export class TrainBuilder {
     const blackMaskMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: '#0E1013',
-        roughness: 0.25,
+        roughness: 0.22,
         metalness: 0.1,
-        clearcoat: 0.8,
-        clearcoatRoughness: 0.14,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.28,
       }),
     );
 
@@ -263,6 +269,7 @@ export class TrainBuilder {
         transparent: true,
         opacity: 0.34,
         roughness: 0.06,
+        envMapIntensity: 1.25,
         depthWrite: false,
       }),
     );
@@ -275,7 +282,7 @@ export class TrainBuilder {
         map: trainLcd.texture,
         emissiveMap: trainLcd.texture,
         emissive: '#FFFFFF',
-        emissiveIntensity: 0.85,
+        emissiveIntensity: 0.78,
         roughness: 0.25,
       }),
     );
@@ -584,8 +591,8 @@ export class TrainBuilder {
     );
     const headlightMat = trackMat(new THREE.MeshBasicMaterial({ toneMapped: false }));
     const headlightInst = addNoseInstanced(headlightGeo, headlightMat);
-    const frontColor = new THREE.Color('#E8FBFF');
-    const rearColor = new THREE.Color('#FF2A2A');
+    const frontColor = new THREE.Color(1.75, 1.95, 2.15);
+    const rearColor = new THREE.Color(1.85, 0.22, 0.22);
     headlightInst.setColorAt(0, frontColor);
     headlightInst.setColorAt(1, rearColor);
     if (headlightInst.instanceColor) headlightInst.instanceColor.needsUpdate = true;

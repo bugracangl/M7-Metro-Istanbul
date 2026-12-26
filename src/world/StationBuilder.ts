@@ -9,7 +9,12 @@ import {
   TRACK_OFFSET_FROM_PAKS,
   type PaksSide,
 } from './MetroGeometry';
-import type { LiveLedOverride, LiveLedScreenHandle, SignageGenerator } from './SignageGenerator';
+import type {
+  LiveLedOverride,
+  LiveLedScreenHandle,
+  PbrTextureSet,
+  SignageGenerator,
+} from './SignageGenerator';
 
 export type { PaksSide } from './MetroGeometry';
 
@@ -74,16 +79,22 @@ const DOOR_SLIDE_DISTANCE = 0.92;
 const PAKS_TOTAL_HEIGHT = 3.35;
 
 export class StationBuilder {
-  private readonly sharedGranite: { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture };
-  private readonly sharedTactileTex: THREE.CanvasTexture;
-  private readonly sharedTunnelTex: THREE.CanvasTexture;
+  private readonly sharedLightGranite: PbrTextureSet;
+  private readonly sharedDarkGranite: PbrTextureSet;
+  private readonly sharedWallCladding: PbrTextureSet;
+  private readonly sharedStairTextures: { tread: PbrTextureSet; riser: PbrTextureSet };
+  private readonly sharedEscStepTextures: PbrTextureSet;
+  private readonly sharedTactile: PbrTextureSet;
   private readonly sharedBoardingTex: THREE.CanvasTexture;
   private readonly sharedReaderTex: THREE.CanvasTexture;
 
   constructor(private readonly signage: SignageGenerator) {
-    this.sharedGranite = this.signage.createGraniteTileTextures();
-    this.sharedTactileTex = this.signage.createTactileYellowTexture();
-    this.sharedTunnelTex = this.signage.createTunnelCladdingTexture();
+    this.sharedLightGranite = this.signage.createGraniteTileTextures('light');
+    this.sharedDarkGranite = this.signage.createGraniteTileTextures('dark');
+    this.sharedWallCladding = this.signage.createWallCladdingTextures();
+    this.sharedStairTextures = this.signage.createStairTreadTextures();
+    this.sharedEscStepTextures = this.signage.createEscalatorStepTextures();
+    this.sharedTactile = this.signage.createTactileYellowTextures();
     this.sharedBoardingTex = this.signage.createBoardingDecalTexture();
     this.sharedReaderTex = this.signage.createIstanbulkartReaderTexture();
   }
@@ -118,120 +129,195 @@ export class StationBuilder {
       return m;
     };
 
-    // --- Shared PBR Material Kit (per station build, cleanly disposed on switch) ---
-    const concourseGraniteMap = this.sharedGranite.map.clone();
-    concourseGraniteMap.needsUpdate = true;
-    concourseGraniteMap.repeat.set(12, 24);
-    const concourseGraniteRough = this.sharedGranite.roughnessMap.clone();
-    concourseGraniteRough.needsUpdate = true;
-    concourseGraniteRough.repeat.set(12, 24);
-    textureDisposers.push(() => {
-      concourseGraniteMap.dispose();
-      concourseGraniteRough.dispose();
-    });
+    const clonePbrSet = (
+      src: PbrTextureSet,
+      repeatX: number,
+      repeatY: number,
+      rotation = 0,
+    ): PbrTextureSet => {
+      const map = src.map.clone();
+      const roughnessMap = src.roughnessMap.clone();
+      const bumpMap = src.bumpMap.clone();
+      for (const tex of [map, roughnessMap, bumpMap]) {
+        tex.repeat.set(repeatX, repeatY);
+        if (rotation !== 0) {
+          tex.center.set(0.5, 0.5);
+          tex.rotation = rotation;
+        }
+        tex.needsUpdate = true;
+      }
+      textureDisposers.push(() => {
+        map.dispose();
+        roughnessMap.dispose();
+        bumpMap.dispose();
+      });
+      return { map, roughnessMap, bumpMap };
+    };
 
-    const platformGraniteMap = this.sharedGranite.map.clone();
-    platformGraniteMap.needsUpdate = true;
-    platformGraniteMap.repeat.set(9, 76);
-    const platformGraniteRough = this.sharedGranite.roughnessMap.clone();
-    platformGraniteRough.needsUpdate = true;
-    platformGraniteRough.repeat.set(9, 76);
-    textureDisposers.push(() => {
-      platformGraniteMap.dispose();
-      platformGraniteRough.dispose();
-    });
+    // Layout-specific shaft alignment (computed up front so floor UV repeats match true tile scale)
+    const isIsland = station.layout === 'island';
+    const shaftMinX = isIsland ? -2.0 : -0.8;
+    const shaftMaxX = isIsland ? 2.0 : 2.6;
+    const shaftMidX = (shaftMinX + shaftMaxX) / 2;
+
+    // --- Shared PBR Material Kit (per station build, cleanly disposed on switch) ---
+    const concourseGranite = clonePbrSet(this.sharedLightGranite, 14, 26);
+    const platformGranite = clonePbrSet(this.sharedLightGranite, isIsland ? 10 : 7, 78);
+    const darkGranite = clonePbrSet(this.sharedDarkGranite, 5, 6);
+    const wallCladding = clonePbrSet(this.sharedWallCladding, 5, 2);
+    const bulkheadCladding = clonePbrSet(this.sharedWallCladding, 2, 1);
+    const columnCladding = clonePbrSet(this.sharedWallCladding, 1, 2);
+    const tactileLong = clonePbrSet(this.sharedTactile, 1, 145);
+    const tactileShortZ = clonePbrSet(this.sharedTactile, 1, 10);
+    const tactileCross = clonePbrSet(this.sharedTactile, 1, 10, Math.PI / 2);
 
     const concourseFloorMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: concourseGraniteMap,
-        roughnessMap: concourseGraniteRough,
-        color: '#D5DAE2',
-        roughness: 0.72,
+        map: concourseGranite.map,
+        roughnessMap: concourseGranite.roughnessMap,
+        bumpMap: concourseGranite.bumpMap,
+        bumpScale: 0.012,
+        color: '#DCE1E8',
+        roughness: 1.0,
         metalness: 0.05,
-        envMapIntensity: 1.1,
+        envMapIntensity: 1.35,
       }),
     );
 
     const platformFloorMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: platformGraniteMap,
-        roughnessMap: platformGraniteRough,
-        color: '#9BA2AD',
-        roughness: 0.76,
+        map: platformGranite.map,
+        roughnessMap: platformGranite.roughnessMap,
+        bumpMap: platformGranite.bumpMap,
+        bumpScale: 0.012,
+        color: '#C7CDD6',
+        roughness: 1.0,
         metalness: 0.06,
-        envMapIntensity: 0.95,
+        envMapIntensity: 1.38,
       }),
     );
 
     const blackGraniteMat = trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: '#171B22',
-        roughness: 0.14,
-        metalness: 0.05,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 1.35,
+        map: darkGranite.map,
+        roughnessMap: darkGranite.roughnessMap,
+        bumpMap: darkGranite.bumpMap,
+        bumpScale: 0.01,
+        color: '#FFFFFF',
+        roughness: 1.0,
+        metalness: 0.06,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.1,
+        envMapIntensity: 1.5,
       }),
     );
 
     const wallPanelMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#D4D9E0',
-        roughness: 0.55,
-        metalness: 0.08,
-        envMapIntensity: 0.8,
+        map: wallCladding.map,
+        roughnessMap: wallCladding.roughnessMap,
+        bumpMap: wallCladding.bumpMap,
+        bumpScale: 0.018,
+        color: '#E2E7EE',
+        roughness: 1.0,
+        metalness: 0.12,
+        envMapIntensity: 0.95,
+      }),
+    );
+
+    const bulkheadCladdingMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: bulkheadCladding.map,
+        roughnessMap: bulkheadCladding.roughnessMap,
+        bumpMap: bulkheadCladding.bumpMap,
+        bumpScale: 0.015,
+        color: '#D7DCE4',
+        roughness: 1.0,
+        metalness: 0.12,
+        envMapIntensity: 0.95,
+      }),
+    );
+
+    const columnCladdingMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: columnCladding.map,
+        roughnessMap: columnCladding.roughnessMap,
+        bumpMap: columnCladding.bumpMap,
+        bumpScale: 0.014,
+        color: '#DCE1E8',
+        roughness: 1.0,
+        metalness: 0.12,
+        envMapIntensity: 0.95,
+      }),
+    );
+
+    const skirtingTrimMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#171B22',
+        roughness: 0.5,
+        metalness: 0.28,
+        envMapIntensity: 0.72,
+      }),
+    );
+
+    const ceilingShadowTrimMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#10131A',
+        roughness: 0.85,
+        metalness: 0.12,
+        envMapIntensity: 0.35,
       }),
     );
 
     const darkCeilingMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#181C23',
-        roughness: 0.88,
+        color: '#181C24',
+        roughness: 0.86,
         metalness: 0.15,
-        envMapIntensity: 0.4,
+        envMapIntensity: 0.42,
       }),
     );
 
     const gridMetalMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#252B36',
-        roughness: 0.55,
-        metalness: 0.65,
-        envMapIntensity: 0.9,
+        color: '#232934',
+        roughness: 0.48,
+        metalness: 0.68,
+        envMapIntensity: 0.95,
       }),
     );
 
     const aluminumMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#C8D0DA',
-        roughness: 0.28,
-        metalness: 0.84,
-        envMapIntensity: 1.15,
+        color: '#CDD5DF',
+        roughness: 0.26,
+        metalness: 0.86,
+        envMapIntensity: 1.25,
       }),
     );
 
     const stainlessMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#D5DCE5',
-        roughness: 0.22,
-        metalness: 0.9,
-        envMapIntensity: 1.25,
+        color: '#DAE1EA',
+        roughness: 0.2,
+        metalness: 0.92,
+        envMapIntensity: 1.38,
       }),
     );
 
     const darkSteelMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#262C34',
-        roughness: 0.42,
-        metalness: 0.72,
-        envMapIntensity: 0.95,
+        color: '#252B33',
+        roughness: 0.38,
+        metalness: 0.74,
+        envMapIntensity: 1.05,
       }),
     );
 
     const rubberMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: '#101216',
-        roughness: 0.92,
+        roughness: 0.9,
         metalness: 0.0,
         envMapIntensity: 0.3,
       }),
@@ -248,24 +334,26 @@ export class StationBuilder {
     const accentPanelMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: station.accentColor,
-        roughness: 0.46,
-        metalness: 0.15,
+        roughness: 0.44,
+        metalness: 0.16,
+        envMapIntensity: 0.85,
       }),
     );
 
     const redAcousticMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: M7_COLORS.WARNING_RED,
-        roughness: 0.55,
-        metalness: 0.1,
+        roughness: 0.52,
+        metalness: 0.12,
+        envMapIntensity: 0.75,
       }),
     );
 
     const ledEmissiveMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: '#FFFFFF',
-        emissive: '#F5F9FF',
-        emissiveIntensity: 1.65,
+        emissive: '#F6FAFF',
+        emissiveIntensity: 1.85,
         roughness: 0.2,
         metalness: 0.0,
       }),
@@ -275,12 +363,12 @@ export class StationBuilder {
       new THREE.MeshPhysicalMaterial({
         color: '#BFD6E6',
         metalness: 0.05,
-        roughness: 0.08,
+        roughness: 0.06,
         transparent: true,
         opacity: 0.24,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
-        envMapIntensity: 1.35,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.48,
         depthWrite: false,
       }),
     );
@@ -289,11 +377,12 @@ export class StationBuilder {
       new THREE.MeshPhysicalMaterial({
         color: '#B8D4E8',
         metalness: 0.04,
-        roughness: 0.08,
+        roughness: 0.07,
         transparent: true,
-        opacity: 0.3,
-        clearcoat: 0.9,
-        envMapIntensity: 1.25,
+        opacity: 0.28,
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.38,
         depthWrite: false,
       }),
     );
@@ -312,25 +401,42 @@ export class StationBuilder {
       }),
     );
 
-    const tactileLongTex = this.sharedTactileTex.clone();
-    tactileLongTex.needsUpdate = true;
-    tactileLongTex.repeat.set(1, 145);
-    textureDisposers.push(() => tactileLongTex.dispose());
-
     const tactileLongMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: tactileLongTex,
+        map: tactileLong.map,
+        roughnessMap: tactileLong.roughnessMap,
+        bumpMap: tactileLong.bumpMap,
+        bumpScale: 0.024,
         color: '#FFFFFF',
-        roughness: 0.62,
+        roughness: 1.0,
         metalness: 0.04,
+        envMapIntensity: 0.8,
       }),
     );
 
-    const tactileShortMat = trackMat(
+    const tactileShortZMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: M7_COLORS.TACTILE_YELLOW,
-        roughness: 0.62,
+        map: tactileShortZ.map,
+        roughnessMap: tactileShortZ.roughnessMap,
+        bumpMap: tactileShortZ.bumpMap,
+        bumpScale: 0.024,
+        color: '#FFFFFF',
+        roughness: 1.0,
         metalness: 0.04,
+        envMapIntensity: 0.8,
+      }),
+    );
+
+    const tactileCrossMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: tactileCross.map,
+        roughnessMap: tactileCross.roughnessMap,
+        bumpMap: tactileCross.bumpMap,
+        bumpScale: 0.024,
+        color: '#FFFFFF',
+        roughness: 1.0,
+        metalness: 0.04,
+        envMapIntensity: 0.8,
       }),
     );
 
@@ -353,17 +459,66 @@ export class StationBuilder {
     const railSteelMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: '#8E96A2',
-        roughness: 0.32,
+        roughness: 0.3,
         metalness: 0.88,
-        envMapIntensity: 1.15,
+        envMapIntensity: 1.25,
       }),
     );
 
-    const stairStepMat = trackMat(
+    const stairTreadMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#6E7580',
-        roughness: 0.62,
-        metalness: 0.08,
+        map: this.sharedStairTextures.tread.map,
+        roughnessMap: this.sharedStairTextures.tread.roughnessMap,
+        bumpMap: this.sharedStairTextures.tread.bumpMap,
+        bumpScale: 0.016,
+        color: '#FFFFFF',
+        roughness: 1.0,
+        metalness: 0.06,
+        envMapIntensity: 0.9,
+      }),
+    );
+
+    const stairRiserMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: this.sharedStairTextures.riser.map,
+        roughnessMap: this.sharedStairTextures.riser.roughnessMap,
+        bumpMap: this.sharedStairTextures.riser.bumpMap,
+        bumpScale: 0.012,
+        color: '#FFFFFF',
+        roughness: 1.0,
+        metalness: 0.05,
+        envMapIntensity: 0.72,
+      }),
+    );
+
+    const escStepTopMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: this.sharedEscStepTextures.map,
+        roughnessMap: this.sharedEscStepTextures.roughnessMap,
+        bumpMap: this.sharedEscStepTextures.bumpMap,
+        bumpScale: 0.022,
+        color: '#FFFFFF',
+        roughness: 1.0,
+        metalness: 0.66,
+        envMapIntensity: 1.28,
+      }),
+    );
+
+    const escStepRiserMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#222730',
+        roughness: 0.45,
+        metalness: 0.72,
+        envMapIntensity: 1.05,
+      }),
+    );
+
+    const escYellowTrimMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: M7_COLORS.TACTILE_YELLOW,
+        roughness: 0.38,
+        metalness: 0.14,
+        envMapIntensity: 0.85,
       }),
     );
 
@@ -448,6 +603,19 @@ export class StationBuilder {
       }),
     );
 
+    const greenExitUp = this.signage.createGlowingExitSignTexture('up');
+    textureDisposers.push(greenExitUp.dispose);
+    const greenExitSignMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: greenExitUp.texture,
+        emissiveMap: greenExitUp.texture,
+        emissive: '#FFFFFF',
+        emissiveIntensity: 1.12,
+        roughness: 0.22,
+        metalness: 0.05,
+      }),
+    );
+
     // Helper for adding static box with optional AABB WallCollider
     const addBox = (
       cx: number,
@@ -511,7 +679,7 @@ export class StationBuilder {
       back.rotation.y = Math.PI;
       group.add(back);
 
-      const rodLen = Math.max(0.2, ceilingY - (y + height / 2));
+      const rodLen = Math.max(0.12, ceilingY - (y + height / 2));
       const rodGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.014, rodLen, 8));
       for (const rx of [-width * 0.36, width * 0.36]) {
         const rod = new THREE.Mesh(rodGeo, stainlessMat);
@@ -522,11 +690,46 @@ export class StationBuilder {
       root.add(group);
     };
 
-    // Layout-specific shaft alignment
-    const isIsland = station.layout === 'island';
-    const shaftMinX = isIsland ? -2.0 : -0.8;
-    const shaftMaxX = isIsland ? 2.0 : 2.6;
-    const shaftMidX = (shaftMinX + shaftMaxX) / 2;
+    // Helper for double-sided glowing emerald-green "Çıkış" exit lightbox (matches refs/m7kazimkarabekir.jpg)
+    const addGreenExitSign = (
+      x: number,
+      y: number,
+      z: number,
+      ceilingY: number,
+      rotY = 0,
+    ): void => {
+      const width = 0.72;
+      const height = 0.27;
+      const group = new THREE.Group();
+      group.position.set(x, y, z);
+      group.rotation.y = rotY;
+
+      const housing = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(width + 0.04, height + 0.04, 0.065)),
+        darkSteelMat,
+      );
+      group.add(housing);
+
+      const faceGeo = trackGeo(new THREE.PlaneGeometry(width, height));
+      const front = new THREE.Mesh(faceGeo, greenExitSignMat);
+      front.position.z = 0.035;
+      group.add(front);
+
+      const back = new THREE.Mesh(faceGeo, greenExitSignMat);
+      back.position.z = -0.035;
+      back.rotation.y = Math.PI;
+      group.add(back);
+
+      const rodLen = Math.max(0.1, ceilingY - (y + height / 2));
+      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.01, rodLen, 6));
+      for (const rx of [-width * 0.32, width * 0.32]) {
+        const rod = new THREE.Mesh(rodGeo, stainlessMat);
+        rod.position.set(rx, height / 2 + rodLen / 2, 0);
+        group.add(rod);
+      }
+
+      root.add(group);
+    };
 
     // =========================================================================
     // 1. UPPER CONCOURSE (TURNİKE HOLÜ) — y = 5.0m .. 8.4m
@@ -579,13 +782,24 @@ export class StationBuilder {
     // South overlook balcony past stairwell
     addConcourseFloorSegment(concourseMinX, concourseMaxX, CUTOUT_END_Z, concourseMaxZ);
 
-    // Concourse perimeter walls
+    // Concourse perimeter walls + dark floor skirting & ceiling shadow reveal trim
     const concourseH = CONCOURSE_CEILING_Y - CONCOURSE_Y;
     const concourseMidY = CONCOURSE_Y + concourseH / 2;
     addBox(0, concourseMidY, concourseMinZ - 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
     addBox(0, concourseMidY, concourseMaxZ + 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
     addBox(concourseMinX - 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
     addBox(concourseMaxX + 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
+
+    // Concourse dark skirting base & upper ceiling contact-shadow trim
+    addBox(0, CONCOURSE_Y + 0.06, concourseMinZ + 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
+    addBox(0, CONCOURSE_Y + 0.06, concourseMaxZ - 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
+    addBox(concourseMinX + 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
+    addBox(concourseMaxX - 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
+
+    addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMinZ + 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
+    addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMaxZ - 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
+    addBox(concourseMinX + 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
+    addBox(concourseMaxX - 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
 
     // Concourse wall pink datum stripes
     addBox(concourseMinX + 0.02, CONCOURSE_Y + 2.25, -9.25, 0.04, 0.16, 29.4, pinkAccentMat);
@@ -596,49 +810,166 @@ export class StationBuilder {
     addBox(-2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
     addBox(2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
     addBox(0, CONCOURSE_Y + 2.72, -23.9, 4.52, 0.14, 0.14, stainlessMat);
-    addHangingSign(0, CONCOURSE_Y + 2.95, -22.2, 2.0, 0.48, CONCOURSE_CEILING_Y, cikisSignMat, cikisSignMat, 0);
+    addHangingSign(0, CONCOURSE_Y + 2.9, -22.2, 2.0, 0.48, CONCOURSE_CEILING_Y - 0.3, cikisSignMat, cikisSignMat, 0);
+    addGreenExitSign(0, CONCOURSE_Y + 2.92, -23.15, CONCOURSE_CEILING_Y - 0.3, 0);
 
-    // Concourse ceiling slab + dark metal grid + recessed LED panels (instanced)
-    addBox(0, CONCOURSE_CEILING_Y + 0.12, -9.25, 15.4, 0.24, 30.0, darkCeilingMat);
+    // Concourse & stairwell top exposed dark ceiling plenum + open metal grid + white LEDs + accent/red panels
+    const concourseGridY = CONCOURSE_CEILING_Y - 0.32; // 8.08m
+    addBox(0, CONCOURSE_CEILING_Y + 0.14, -9.25, 15.4, 0.24, 30.0, darkCeilingMat);
 
-    const concourseLedGeo = trackGeo(new THREE.BoxGeometry(1.2, 0.05, 1.2));
-    const concourseLedCount = 3 * 7;
-    const concourseLeds = new THREE.InstancedMesh(concourseLedGeo, ledEmissiveMat, concourseLedCount);
     const dummy = new THREE.Object3D();
-    let idx = 0;
-    for (let gx = -1; gx <= 1; gx++) {
-      for (let gz = 0; gz < 7; gz++) {
-        dummy.position.set(gx * 4.4, CONCOURSE_CEILING_Y - 0.04, -21.5 + gz * 4.1);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        concourseLeds.setMatrixAt(idx++, dummy.matrix);
+
+    // Longitudinal dark grid beams across full concourse & stairwell top (7 beams)
+    const concourseLongXs = [-6, -4, -2, 0, 2, 4, 6];
+    const concourseLongBeams = new THREE.InstancedMesh(
+      trackGeo(new THREE.BoxGeometry(0.1, 0.14, 29.6)),
+      gridMetalMat,
+      concourseLongXs.length,
+    );
+    concourseLongXs.forEach((bx, i) => {
+      dummy.position.set(bx, concourseGridY, -9.25);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      concourseLongBeams.setMatrixAt(i, dummy.matrix);
+    });
+    concourseLongBeams.instanceMatrix.needsUpdate = true;
+    root.add(concourseLongBeams);
+
+    // Cross dark grid beams across full concourse & stairwell top (10 beams)
+    const concourseCrossZs: number[] = [];
+    for (let z = -22.5; z <= 4.6; z += 3.0) {
+      concourseCrossZs.push(z);
+    }
+    const concourseCrossBeams = new THREE.InstancedMesh(
+      trackGeo(new THREE.BoxGeometry(15.0, 0.12, 0.1)),
+      gridMetalMat,
+      concourseCrossZs.length,
+    );
+    concourseCrossZs.forEach((bz, i) => {
+      dummy.position.set(0, concourseGridY, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      concourseCrossBeams.setMatrixAt(i, dummy.matrix);
+    });
+    concourseCrossBeams.instanceMatrix.needsUpdate = true;
+    root.add(concourseCrossBeams);
+
+    // Concourse & stairwell top square white recessed LEDs + accentColor + red acoustic panels
+    const concourseLedCoords: Array<[number, number]> = [];
+    const concourseAccentCoords: Array<[number, number]> = [];
+    const concourseRedCoords: Array<[number, number]> = [];
+
+    for (let zi = 0; zi < 9; zi++) {
+      const z = -21.0 + zi * 3.0;
+      const overStairwell = z >= STAIR_TOP_Z - 0.5 && z <= CUTOUT_END_Z + 0.5;
+      for (const x of [-5.0, -1.0, 1.0, 5.0]) {
+        const cellHash = Math.abs(Math.round(z * 1.7 + x * 2.3));
+        if (overStairwell && Math.abs(x) <= 1.2) {
+          // Dense glowing white LEDs & signature accent/red acoustic panels directly visible above the stairwell
+          if (zi % 2 === 0) {
+            concourseLedCoords.push([x, z]);
+          } else if (x < 0) {
+            concourseAccentCoords.push([x, z]);
+          } else {
+            concourseRedCoords.push([x, z]);
+          }
+        } else if (Math.abs(x) > 3.5 && zi % 2 === 0) {
+          concourseLedCoords.push([x, z]);
+        } else if (Math.abs(x) <= 1.5 && zi % 2 === 1) {
+          concourseLedCoords.push([x, z]);
+        } else if (cellHash % 3 === 0) {
+          concourseAccentCoords.push([x, z]);
+        } else if (cellHash % 4 === 0) {
+          concourseRedCoords.push([x, z]);
+        }
       }
     }
+    // Center row bright LEDs directly over main turnstile axis & stairwell shaft centerline
+    for (const z of [-19.5, -13.5, -6.5, -2.5, 1.5]) {
+      concourseLedCoords.push([z >= STAIR_TOP_Z ? shaftMidX : 0, z]);
+    }
+
+    const concourseLeds = new THREE.InstancedMesh(
+      trackGeo(new THREE.BoxGeometry(1.15, 0.05, 1.15)),
+      ledEmissiveMat,
+      concourseLedCoords.length,
+    );
+    concourseLedCoords.forEach(([x, z], i) => {
+      dummy.position.set(x, concourseGridY - 0.04, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      concourseLeds.setMatrixAt(i, dummy.matrix);
+    });
     concourseLeds.instanceMatrix.needsUpdate = true;
     root.add(concourseLeds);
 
-    // Concourse tactile yellow guidance path from spawn through center turnstile to stairs
-    addBox(0, CONCOURSE_Y + 0.006, -18.8, 0.45, 0.012, 6.2, tactileShortMat);
-    addBox(0, CONCOURSE_Y + 0.006, -11.4, 0.45, 0.012, 6.2, tactileShortMat);
-    if (Math.abs(shaftMidX) > 0.05) {
-      addBox(shaftMidX / 2, CONCOURSE_Y + 0.006, -8.55, Math.abs(shaftMidX) + 0.45, 0.012, 0.45, tactileShortMat);
+    if (concourseAccentCoords.length > 0) {
+      const concourseAccentPanels = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
+        accentPanelMat,
+        concourseAccentCoords.length,
+      );
+      concourseAccentCoords.forEach(([x, z], i) => {
+        dummy.position.set(x, concourseGridY + 0.09, z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        concourseAccentPanels.setMatrixAt(i, dummy.matrix);
+      });
+      concourseAccentPanels.instanceMatrix.needsUpdate = true;
+      root.add(concourseAccentPanels);
     }
 
-    // Concourse hanging signs: M7 Station Name & Peronlar ahead of turnstiles, direction signs past turnstiles
-    addHangingSign(0, CONCOURSE_Y + 2.65, -17.4, 2.7, 0.62, CONCOURSE_CEILING_Y, stationSignMat, stationSignMat, Math.PI);
-    addHangingSign(0, CONCOURSE_Y + 2.65, -12.2, 2.5, 0.58, CONCOURSE_CEILING_Y, peronlarSignMat, cikisSignMat, Math.PI);
+    if (concourseRedCoords.length > 0) {
+      const concourseRedPanels = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
+        redAcousticMat,
+        concourseRedCoords.length,
+      );
+      concourseRedCoords.forEach(([x, z], i) => {
+        dummy.position.set(x, concourseGridY + 0.11, z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        concourseRedPanels.setMatrixAt(i, dummy.matrix);
+      });
+      concourseRedPanels.instanceMatrix.needsUpdate = true;
+      root.add(concourseRedPanels);
+    }
+
+    // Concourse ribbed yellow tactile guidance path from spawn through center turnstile to stairs
+    addBox(0, CONCOURSE_Y + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
+    addBox(0, CONCOURSE_Y + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
+    if (Math.abs(shaftMidX) > 0.05) {
+      addBox(
+        shaftMidX / 2,
+        CONCOURSE_Y + 0.006,
+        -8.55,
+        Math.abs(shaftMidX) + 0.48,
+        0.012,
+        0.48,
+        tactileCrossMat,
+      );
+    }
+
+    // Concourse hanging signs: M7 Station Name & Peronlar ahead of turnstiles, direction & exit signs past turnstiles
+    addHangingSign(0, CONCOURSE_Y + 2.55, -17.4, 2.7, 0.62, concourseGridY, stationSignMat, stationSignMat, Math.PI);
+    addHangingSign(0, CONCOURSE_Y + 2.55, -12.2, 2.5, 0.58, concourseGridY, peronlarSignMat, cikisSignMat, Math.PI);
     addHangingSign(
       shaftMidX,
-      CONCOURSE_Y + 2.65,
+      CONCOURSE_Y + 2.55,
       -8.6,
       2.6,
       0.58,
-      CONCOURSE_CEILING_Y,
+      concourseGridY,
       peronlarSignMat,
       cikisSignMat,
       Math.PI,
     );
+    addGreenExitSign(shaftMidX, CONCOURSE_Y + 2.74, -9.4, concourseGridY, 0);
 
     // --- 5 Modern Stainless-Steel Metro Turnstiles at Z = -15.0 ---
     const cabinetXs = [-3.0, -1.8, -0.6, 0.6, 1.8, 3.0];
@@ -647,7 +978,9 @@ export class StationBuilder {
     for (const cx of cabinetXs) {
       // Main stainless-steel turnstile cabinet
       addBox(cx, CONCOURSE_Y + 0.5, TURNSTILE_Z, 0.26, 1.0, 1.36, stainlessMat, true, true, true);
-      // Black glass top deck
+      // Dark plinth contact trim at floor base
+      addBox(cx, CONCOURSE_Y + 0.03, TURNSTILE_Z, 0.28, 0.06, 1.4, skirtingTrimMat);
+      // Black granite top deck
       addBox(cx, CONCOURSE_Y + 1.02, TURNSTILE_Z, 0.27, 0.04, 1.32, blackGraniteMat);
       // Angled front trim cap
       addBox(cx, CONCOURSE_Y + 0.5, TURNSTILE_Z - 0.69, 0.24, 0.92, 0.05, darkSteelMat);
@@ -658,6 +991,7 @@ export class StationBuilder {
     const leftBarrierW = Math.abs(concourseMinX - -3.13);
     addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 0.62, TURNSTILE_Z, leftBarrierW, 1.24, 0.06, barrierGlassMat);
     addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 1.25, TURNSTILE_Z, leftBarrierW, 0.06, 0.08, stainlessMat);
+    addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 0.05, TURNSTILE_Z, leftBarrierW, 0.1, 0.09, skirtingTrimMat);
     player.addWallCollider({
       minX: concourseMinX,
       maxX: -3.13,
@@ -670,6 +1004,7 @@ export class StationBuilder {
     const rightBarrierW = Math.abs(concourseMaxX - 3.13);
     addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 0.62, TURNSTILE_Z, rightBarrierW, 1.24, 0.06, barrierGlassMat);
     addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 1.25, TURNSTILE_Z, rightBarrierW, 0.06, 0.08, stainlessMat);
+    addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 0.05, TURNSTILE_Z, rightBarrierW, 0.1, 0.09, skirtingTrimMat);
     player.addWallCollider({
       minX: 3.13,
       maxX: concourseMaxX,
@@ -775,15 +1110,58 @@ export class StationBuilder {
       });
     }
 
-    // Concourse guardrails around stairwell opening [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
+    // Concourse glass balustrades & stainless stanchions around stairwell opening [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
     const cutoutLen = CUTOUT_END_Z - STAIR_TOP_Z;
     const cutoutMidZ = (STAIR_TOP_Z + CUTOUT_END_Z) / 2;
-    addBox(shaftMinX - 0.06, CONCOURSE_Y + 0.56, cutoutMidZ, 0.06, 1.12, cutoutLen, barrierGlassMat);
-    addBox(shaftMinX - 0.06, CONCOURSE_Y + 1.14, cutoutMidZ, 0.09, 0.06, cutoutLen, stainlessMat);
-    addBox(shaftMaxX + 0.06, CONCOURSE_Y + 0.56, cutoutMidZ, 0.06, 1.12, cutoutLen, barrierGlassMat);
-    addBox(shaftMaxX + 0.06, CONCOURSE_Y + 1.14, cutoutMidZ, 0.09, 0.06, cutoutLen, stainlessMat);
-    addBox(shaftMidX, CONCOURSE_Y + 0.56, CUTOUT_END_Z + 0.06, shaftMaxX - shaftMinX + 0.2, 1.12, 0.06, barrierGlassMat, true);
-    addBox(shaftMidX, CONCOURSE_Y + 1.14, CUTOUT_END_Z + 0.06, shaftMaxX - shaftMinX + 0.2, 0.06, 0.09, stainlessMat);
+    const shaftW = shaftMaxX - shaftMinX;
+
+    // West & East glass balustrades + stainless base shoes + tubular top handrails
+    for (const gx of [shaftMinX - 0.06, shaftMaxX + 0.06]) {
+      addBox(gx, CONCOURSE_Y + 0.05, cutoutMidZ, 0.1, 0.1, cutoutLen + 0.12, stainlessMat);
+      addBox(gx, CONCOURSE_Y + 0.6, cutoutMidZ, 0.04, 1.02, cutoutLen, barrierGlassMat);
+      const topRail = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.026, 0.026, cutoutLen + 0.16, 10)),
+        stainlessMat,
+      );
+      topRail.rotation.x = Math.PI / 2;
+      topRail.position.set(gx, CONCOURSE_Y + 1.14, cutoutMidZ);
+      root.add(topRail);
+    }
+
+    // South overlook glass balustrade + base shoe + tubular top handrail
+    addBox(shaftMidX, CONCOURSE_Y + 0.05, CUTOUT_END_Z + 0.06, shaftW + 0.24, 0.1, 0.1, stainlessMat);
+    addBox(shaftMidX, CONCOURSE_Y + 0.6, CUTOUT_END_Z + 0.06, shaftW + 0.2, 1.02, 0.04, barrierGlassMat, true);
+    const southRail = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.026, 0.026, shaftW + 0.28, 10)),
+      stainlessMat,
+    );
+    southRail.rotation.z = Math.PI / 2;
+    southRail.position.set(shaftMidX, CONCOURSE_Y + 1.14, CUTOUT_END_Z + 0.06);
+    root.add(southRail);
+
+    // Instanced stainless stanchion posts around stairwell opening
+    const concoursePostCoords: Array<[number, number]> = [];
+    for (let pz = STAIR_TOP_Z; pz <= CUTOUT_END_Z + 0.01; pz += 1.74) {
+      concoursePostCoords.push([shaftMinX - 0.06, Math.min(CUTOUT_END_Z + 0.06, pz)]);
+      concoursePostCoords.push([shaftMaxX + 0.06, Math.min(CUTOUT_END_Z + 0.06, pz)]);
+    }
+    concoursePostCoords.push([shaftMidX - shaftW * 0.25, CUTOUT_END_Z + 0.06]);
+    concoursePostCoords.push([shaftMidX + shaftW * 0.25, CUTOUT_END_Z + 0.06]);
+
+    const concoursePosts = new THREE.InstancedMesh(
+      trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 1.12, 8)),
+      stainlessMat,
+      concoursePostCoords.length,
+    );
+    concoursePostCoords.forEach(([px, pz], i) => {
+      dummy.position.set(px, CONCOURSE_Y + 0.56, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      concoursePosts.setMatrixAt(i, dummy.matrix);
+    });
+    concoursePosts.instanceMatrix.needsUpdate = true;
+    root.add(concoursePosts);
 
     // =========================================================================
     // 2. CENTRAL STAIRCASE + STATIONARY ESCALATOR SHAFT (y = 5.0m -> 0.0m)
@@ -807,22 +1185,50 @@ export class StationBuilder {
       rampAxis: 'z-',
     });
 
-    // Left lane: 28 granite steps (instanced for low draw calls)
+    // Left lane: 28 concrete stair steps with textured treads (anti-slip strips) & darker risers
+    const stairStepMaterials = [
+      stairRiserMat,
+      stairRiserMat,
+      stairTreadMat,
+      stairRiserMat,
+      stairRiserMat,
+      stairRiserMat,
+    ];
     const stairSteps = new THREE.InstancedMesh(
       trackGeo(new THREE.BoxGeometry(laneHalfW, stepRise, stepDepth + 0.02)),
-      stairStepMat,
+      stairStepMaterials,
       stepCount,
     );
-    // Right lane: 28 dark metallic escalator steps (instanced)
+    const stairNosings = new THREE.InstancedMesh(
+      trackGeo(new THREE.BoxGeometry(laneHalfW - 0.02, 0.016, 0.032)),
+      darkSteelMat,
+      stepCount,
+    );
+
+    // Right lane: 28 grooved dark-metal escalator steps with crisp yellow safety edges
+    const escStepMaterials = [
+      escStepRiserMat,
+      escStepRiserMat,
+      escStepTopMat,
+      escStepRiserMat,
+      escStepRiserMat,
+      escStepRiserMat,
+    ];
     const escSteps = new THREE.InstancedMesh(
       trackGeo(new THREE.BoxGeometry(laneHalfW - 0.14, stepRise, stepDepth + 0.02)),
-      darkSteelMat,
+      escStepMaterials,
+      stepCount,
+    );
+    const escYellowEdges = new THREE.InstancedMesh(
+      trackGeo(new THREE.BoxGeometry(laneHalfW - 0.15, 0.015, 0.028)),
+      escYellowTrimMat,
       stepCount,
     );
 
     for (let s = 0; s < stepCount; s++) {
       const topY = CONCOURSE_Y - s * stepRise;
       const zPos = STAIR_TOP_Z + (s + 0.5) * stepDepth;
+      const frontZ = zPos + stepDepth / 2;
 
       dummy.position.set(stairLaneCenterX, topY - stepRise / 2, zPos);
       dummy.rotation.set(0, 0, 0);
@@ -830,69 +1236,247 @@ export class StationBuilder {
       dummy.updateMatrix();
       stairSteps.setMatrixAt(s, dummy.matrix);
 
+      dummy.position.set(stairLaneCenterX, topY + 0.002, frontZ - 0.012);
+      dummy.updateMatrix();
+      stairNosings.setMatrixAt(s, dummy.matrix);
+
       dummy.position.set(escLaneCenterX, topY - stepRise / 2, zPos);
       dummy.updateMatrix();
       escSteps.setMatrixAt(s, dummy.matrix);
+
+      dummy.position.set(escLaneCenterX, topY + 0.003, frontZ - 0.01);
+      dummy.updateMatrix();
+      escYellowEdges.setMatrixAt(s, dummy.matrix);
     }
     stairSteps.instanceMatrix.needsUpdate = true;
+    stairNosings.instanceMatrix.needsUpdate = true;
     escSteps.instanceMatrix.needsUpdate = true;
-    root.add(stairSteps, escSteps);
+    escYellowEdges.instanceMatrix.needsUpdate = true;
+    root.add(stairSteps, stairNosings, escSteps, escYellowEdges);
 
-    // Solid inclined soffit / enclosure underneath stairs & escalator
+    // Solid inclined architectural soffit underneath stairs & escalator
     const slopeLen = Math.hypot(stairRun, CONCOURSE_Y);
     const slopeAngle = Math.atan2(CONCOURSE_Y, stairRun);
+    const stairMidZ = (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2;
     const underSlab = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(shaftMaxX - shaftMinX, 0.45, slopeLen)),
-      concreteDarkMat,
+      trackGeo(new THREE.BoxGeometry(shaftW, 0.45, slopeLen)),
+      bulkheadCladdingMat,
     );
-    underSlab.position.set(shaftMidX, CONCOURSE_Y / 2 - 0.28, (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2);
+    underSlab.position.set(shaftMidX, CONCOURSE_Y / 2 - 0.28, stairMidZ);
     underSlab.rotation.x = slopeAngle;
     root.add(underSlab);
 
-    // Escalator curved brushed-steel side balustrades & black rubber handrails
-    for (const bx of [shaftMidX + 0.12, shaftMaxX - 0.08]) {
-      const bal = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.14, 0.92, slopeLen + 0.4)),
-        stainlessMat,
-      );
-      bal.position.set(bx, CONCOURSE_Y / 2 + 0.45, (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2);
-      bal.rotation.x = slopeAngle;
-      root.add(bal);
+    // Staircase twin brushed stainless-steel tubular handrails + stanchion posts (matches refs/m7kazimkarabekir.jpg)
+    const stairRailXs = [shaftMinX + 0.09, shaftMidX - 0.15];
+    const stairPostCoords: Array<[number, number, number]> = [];
+    const stairRailGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.024, slopeLen + 0.08, 10));
+    const stairReturnGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 0.36, 10));
 
-      const rail = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.16, 0.07, slopeLen + 0.6)),
-        rubberMat,
-      );
-      rail.position.set(bx, CONCOURSE_Y / 2 + 0.94, (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2);
-      rail.rotation.x = slopeAngle;
-      root.add(rail);
+    for (const rx of stairRailXs) {
+      const mainRail = new THREE.Mesh(stairRailGeo, stainlessMat);
+      mainRail.position.set(rx, CONCOURSE_Y / 2 + 0.92, stairMidZ);
+      mainRail.rotation.x = Math.PI / 2 + slopeAngle;
+      root.add(mainRail);
+
+      // Horizontal top & bottom landing returns
+      const topReturn = new THREE.Mesh(stairReturnGeo, stainlessMat);
+      topReturn.position.set(rx, CONCOURSE_Y + 0.92, STAIR_TOP_Z - 0.18);
+      topReturn.rotation.x = Math.PI / 2;
+      root.add(topReturn);
+
+      const botReturn = new THREE.Mesh(stairReturnGeo, stainlessMat);
+      botReturn.position.set(rx, 0.92, STAIR_BOTTOM_Z + 0.18);
+      botReturn.rotation.x = Math.PI / 2;
+      root.add(botReturn);
+
+      // Vertical stanchion posts along stair slope + landing ends
+      for (const pz of [-8.34, -6.5, -4.75, -3.0, -1.25, 0.5, 2.34]) {
+        const clampedZ = Math.max(STAIR_TOP_Z, Math.min(STAIR_BOTTOM_Z, pz));
+        const baseY = CONCOURSE_Y * ((STAIR_BOTTOM_Z - clampedZ) / stairRun);
+        stairPostCoords.push([rx, baseY + 0.46, pz]);
+      }
     }
 
-    // Yellow comb plates at top and bottom of stationary escalator
-    addBox(escLaneCenterX, CONCOURSE_Y + 0.008, STAIR_TOP_Z - 0.18, laneHalfW - 0.1, 0.016, 0.32, tactileShortMat);
-    addBox(escLaneCenterX, 0.008, STAIR_BOTTOM_Z + 0.18, laneHalfW - 0.1, 0.016, 0.32, tactileShortMat);
+    const stairPosts = new THREE.InstancedMesh(
+      trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.92, 8)),
+      stainlessMat,
+      stairPostCoords.length,
+    );
+    stairPostCoords.forEach(([px, py, pz], i) => {
+      dummy.position.set(px, py, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      stairPosts.setMatrixAt(i, dummy.matrix);
+    });
+    stairPosts.instanceMatrix.needsUpdate = true;
+    root.add(stairPosts);
 
-    // Shaft side walls & center divider colliders
-    // Back wall under top landing (y: 0..4.55 so it blocks platform walkers below while clearing y=5.0 concourse entry)
-    addBox(shaftMidX, 2.25, STAIR_TOP_Z - 0.15, shaftMaxX - shaftMinX + 0.24, 4.5, 0.3, wallPanelMat, true);
-    // Left & right full-height shaft side walls (y: 0..6.15)
-    addBox(shaftMinX - 0.12, 2.35, (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2, 0.22, 4.7, stairRun + 0.2, wallPanelMat, false);
-    addBox(shaftMaxX + 0.12, 2.35, (STAIR_TOP_Z + STAIR_BOTTOM_Z) / 2, 0.22, 4.7, stairRun + 0.2, wallPanelMat, false);
+    // Center divider curb with brushed stainless cap & glass balustrade separating staircase and escalator
+    const centerCurb = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.14, 0.34, slopeLen + 0.2)),
+      bulkheadCladdingMat,
+    );
+    centerCurb.position.set(shaftMidX - 0.03, CONCOURSE_Y / 2 + 0.16, stairMidZ);
+    centerCurb.rotation.x = slopeAngle;
+    root.add(centerCurb);
+
+    const centerGlass = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.03, 0.56, slopeLen + 0.1)),
+      barrierGlassMat,
+    );
+    centerGlass.position.set(shaftMidX - 0.03, CONCOURSE_Y / 2 + 0.62, stairMidZ);
+    centerGlass.rotation.x = slopeAngle;
+    root.add(centerGlass);
+
+    // Escalator authentic stainless lower skirt + clear glass balustrades + rounded newels + black rubber handrails
+    const escNewelDrumGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 0.14, 16));
+    const escNewelRailGeo = trackGeo(new THREE.TorusGeometry(0.44, 0.042, 8, 16, Math.PI));
+
+    for (const bx of [shaftMidX + 0.12, shaftMaxX - 0.09]) {
+      // Lower brushed stainless deck & inner skirt housing
+      const skirt = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.14, 0.36, slopeLen + 0.52)),
+        stainlessMat,
+      );
+      skirt.position.set(bx, CONCOURSE_Y / 2 + 0.16, stairMidZ);
+      skirt.rotation.x = slopeAngle;
+      root.add(skirt);
+
+      // Subtle yellow safety skirt deflector stripe
+      const skirtStripe = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.148, 0.026, slopeLen + 0.12)),
+        escYellowTrimMat,
+      );
+      skirtStripe.position.set(bx, CONCOURSE_Y / 2 + 0.09, stairMidZ);
+      skirtStripe.rotation.x = slopeAngle;
+      root.add(skirtStripe);
+
+      // Clear tempered glass balustrade panel rising above stainless skirt
+      const glassPanel = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.032, 0.58, slopeLen + 0.38)),
+        barrierGlassMat,
+      );
+      glassPanel.position.set(bx, CONCOURSE_Y / 2 + 0.63, stairMidZ);
+      glassPanel.rotation.x = slopeAngle;
+      root.add(glassPanel);
+
+      // Brushed stainless top glazing channel
+      const glazeTrim = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.056, 0.035, slopeLen + 0.42)),
+        stainlessMat,
+      );
+      glazeTrim.position.set(bx, CONCOURSE_Y / 2 + 0.92, stairMidZ);
+      glazeTrim.rotation.x = slopeAngle;
+      root.add(glazeTrim);
+
+      // Moving black rubber handrail along glass balustrade
+      const rail = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.092, 0.055, slopeLen + 0.52)),
+        rubberMat,
+      );
+      rail.position.set(bx, CONCOURSE_Y / 2 + 0.96, stairMidZ);
+      rail.rotation.x = slopeAngle;
+      root.add(rail);
+
+      // Bottom & top rounded curved stainless newels with wrapped black rubber handrail noses
+      for (const isBottom of [true, false]) {
+        const baseY = isBottom ? 0.0 : CONCOURSE_Y;
+        const dirSign = isBottom ? 1 : -1;
+        const landingZ = isBottom ? STAIR_BOTTOM_Z : STAIR_TOP_Z;
+        const noseZ = landingZ + dirSign * 0.64;
+
+        // Horizontal transition skirt, glass & top rail bridging slope into rounded newel
+        addBox(bx, baseY + 0.18, landingZ + dirSign * 0.34, 0.14, 0.36, 0.64, stainlessMat);
+        addBox(bx, baseY + 0.64, landingZ + dirSign * 0.34, 0.032, 0.56, 0.6, barrierGlassMat);
+        addBox(bx, baseY + 0.96, landingZ + dirSign * 0.36, 0.092, 0.055, 0.66, rubberMat);
+
+        // Rounded stainless drum nose
+        const drum = new THREE.Mesh(escNewelDrumGeo, stainlessMat);
+        drum.rotation.z = Math.PI / 2;
+        drum.position.set(bx, baseY + 0.52, noseZ);
+        root.add(drum);
+
+        // Wrapped black rubber handrail curve around nose
+        const noseWrapGroup = new THREE.Group();
+        noseWrapGroup.position.set(bx, baseY + 0.52, noseZ);
+        noseWrapGroup.rotation.y = isBottom ? -Math.PI / 2 : Math.PI / 2;
+        const arcMesh = new THREE.Mesh(escNewelRailGeo, rubberMat);
+        arcMesh.rotation.z = -Math.PI / 2;
+        noseWrapGroup.add(arcMesh);
+        root.add(noseWrapGroup);
+      }
+    }
+
+    // Textured ribbed yellow tactile comb plates at top and bottom of stationary escalator
+    addBox(escLaneCenterX, CONCOURSE_Y + 0.008, STAIR_TOP_Z - 0.24, laneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+    addBox(escLaneCenterX, 0.008, STAIR_BOTTOM_Z + 0.24, laneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+
+    // =========================================================================
+    // 2B. ARCHITECTURAL COMPOSITE STAIRWELL ENCLOSURE & SOFFIT BULKHEAD
+    //     Eliminates any black void between platform (y=0) & concourse (y=5.0)
+    // =========================================================================
+    // Back wall under upper stair landing (seals flush into concourse slab bottom at y=4.65; collider clears concourse floor)
+    addBox(shaftMidX, 2.35, STAIR_TOP_Z - 0.15, shaftW + 0.36, 4.7, 0.3, bulkheadCladdingMat, false);
+    addBox(shaftMidX, 0.06, STAIR_TOP_Z - 0.32, shaftW + 0.38, 0.12, 0.04, skirtingTrimMat);
+    player.addWallCollider({
+      minX: shaftMinX - 0.2,
+      maxX: shaftMaxX + 0.2,
+      minY: 0,
+      maxY: 4.55,
+      minZ: STAIR_TOP_Z - 0.32,
+      maxZ: STAIR_TOP_Z,
+    });
+
+    // Left & right full-height gray composite stairwell cheek walls (y = 0.0 .. 5.00 flush with concourse floor!)
+    const cheekLen = stairRun + 0.3;
+    const cheekCenterZ = stairMidZ;
+    addBox(shaftMinX - 0.12, CONCOURSE_Y / 2, cheekCenterZ, 0.24, CONCOURSE_Y, cheekLen, bulkheadCladdingMat, false);
+    addBox(shaftMaxX + 0.12, CONCOURSE_Y / 2, cheekCenterZ, 0.24, CONCOURSE_Y, cheekLen, bulkheadCladdingMat, false);
+
+    // Dark base skirting on platform outer faces + upper edge shadow reveal along concourse cutout
+    addBox(shaftMinX - 0.25, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
+    addBox(shaftMaxX + 0.25, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
+    addBox(shaftMinX + 0.01, CONCOURSE_Y - 0.05, cheekCenterZ, 0.03, 0.1, cheekLen, skirtingTrimMat);
+    addBox(shaftMaxX - 0.01, CONCOURSE_Y - 0.05, cheekCenterZ, 0.03, 0.1, cheekLen, skirtingTrimMat);
+
+    // Recessed linear white architectural wall-wash LED strips inside stairwell cheek walls for bright shaft illumination
+    addBox(shaftMinX + 0.02, 4.46, stairMidZ + 0.4, 0.04, 0.05, stairRun - 1.2, ledEmissiveMat);
+    addBox(shaftMaxX - 0.02, 4.46, stairMidZ + 0.4, 0.04, 0.05, stairRun - 1.2, ledEmissiveMat);
+
+    // Platform-level stair cheek colliders (along stairs/escalator run)
     player.addWallCollider({
       minX: shaftMinX - 0.24,
       maxX: shaftMinX,
       minY: 0,
-      maxY: CONCOURSE_Y + 1.2,
+      maxY: CONCOURSE_Y,
       minZ: STAIR_TOP_Z - 0.2,
-      maxZ: CUTOUT_END_Z + 0.1,
+      maxZ: STAIR_BOTTOM_Z + 0.15,
     });
     player.addWallCollider({
       minX: shaftMaxX,
       maxX: shaftMaxX + 0.24,
       minY: 0,
-      maxY: CONCOURSE_Y + 1.2,
+      maxY: CONCOURSE_Y,
       minZ: STAIR_TOP_Z - 0.2,
-      maxZ: CUTOUT_END_Z + 0.1,
+      maxZ: STAIR_BOTTOM_Z + 0.15,
+    });
+    // Upper concourse stairwell balustrade colliders (full cutout length so players cannot fall from concourse)
+    player.addWallCollider({
+      minX: shaftMinX - 0.24,
+      maxX: shaftMinX,
+      minY: CONCOURSE_Y - 0.2,
+      maxY: CONCOURSE_Y + 1.35,
+      minZ: STAIR_TOP_Z - 0.2,
+      maxZ: CUTOUT_END_Z + 0.12,
+    });
+    player.addWallCollider({
+      minX: shaftMaxX,
+      maxX: shaftMaxX + 0.24,
+      minY: CONCOURSE_Y - 0.2,
+      maxY: CONCOURSE_Y + 1.35,
+      minZ: STAIR_TOP_Z - 0.2,
+      maxZ: CUTOUT_END_Z + 0.12,
     });
     // Center divider collider between staircase and stationary escalator
     player.addWallCollider({
@@ -904,9 +1488,47 @@ export class StationBuilder {
       maxZ: STAIR_BOTTOM_Z - 0.15,
     });
 
-    // Overhead soffit bulkhead above lower stair landing + hanging Çıkış sign (matches refs/m7kazimkarabekir.jpg)
-    addBox(shaftMidX, 4.22, STAIR_BOTTOM_Z + 1.1, shaftMaxX - shaftMinX + 0.5, 1.5, 2.2, concreteDarkMat);
-    addHangingSign(shaftMidX, 3.05, STAIR_BOTTOM_Z + 0.4, 2.1, 0.48, 3.55, cikisSignMat, peronlarSignMat, 0);
+    // Overhead architectural gray composite soffit bulkhead above lower stair/escalator entrance (matches refs/m7kazimkarabekir.jpg)
+    const bulkheadStartZ = 1.65;
+    const bulkheadEndZ = CUTOUT_END_Z + 0.14; // 4.34m
+    const bulkheadDepth = bulkheadEndZ - bulkheadStartZ;
+    const bulkheadCenterZ = (bulkheadStartZ + bulkheadEndZ) / 2;
+    const bulkheadBottomY = 3.48;
+    const bulkheadHeight = CONCOURSE_Y - bulkheadBottomY; // 1.52m (flush up to y=5.00 concourse edge)
+    const bulkheadWidth = shaftW + 0.48;
+
+    addBox(
+      shaftMidX,
+      bulkheadBottomY + bulkheadHeight / 2,
+      bulkheadCenterZ,
+      bulkheadWidth,
+      bulkheadHeight,
+      bulkheadDepth,
+      bulkheadCladdingMat,
+    );
+    // Crisp dark architectural shadow-reveal trim framing bottom edge of bulkhead soffit
+    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadEndZ + 0.01, bulkheadWidth + 0.02, 0.05, 0.03, skirtingTrimMat);
+    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadStartZ - 0.01, bulkheadWidth + 0.02, 0.05, 0.03, skirtingTrimMat);
+    addBox(shaftMidX - bulkheadWidth / 2 - 0.01, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth + 0.02, skirtingTrimMat);
+    addBox(shaftMidX + bulkheadWidth / 2 + 0.01, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth + 0.02, skirtingTrimMat);
+
+    // Bright recessed square LED downlights embedded in the underside soffit above stair & escalator entry
+    addBox(stairLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
+    addBox(escLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
+
+    // Glowing green "Çıkış" exit sign + M7 pink-bordered wayfinding "Çıkış" sign hanging beneath bulkhead
+    addGreenExitSign(shaftMidX, 3.24, bulkheadEndZ + 0.18, bulkheadBottomY + 0.25, 0);
+    addHangingSign(
+      shaftMidX,
+      2.82,
+      bulkheadEndZ - 0.28,
+      2.1,
+      0.46,
+      bulkheadBottomY,
+      cikisSignMat,
+      peronlarSignMat,
+      0,
+    );
 
     // =========================================================================
     // 3. FULL-HEIGHT PAKS (16 SYNCHRONIZED SLIDING DOUBLE-DOORS) & TRACK BED
@@ -922,6 +1544,9 @@ export class StationBuilder {
     ): void => {
       // Continuous upper brushed-aluminum PAKS fascia (y: 2.18..3.35)
       addBox(wallX, 2.76, 0, 0.18, 1.18, PLATFORM_LENGTH, aluminumMat);
+      // Dark floor contact-shadow kickplate trim & upper fascia ceiling reveal trim along full PAKS edge
+      addBox(wallX + inwardSign * 0.085, 0.028, 0, 0.03, 0.056, PLATFORM_LENGTH, skirtingTrimMat);
+      addBox(wallX + inwardSign * 0.09, 3.36, 0, 0.05, 0.05, PLATFORM_LENGTH, ceilingShadowTrimMat);
       // Continuous linear white LED cove strip along top of PAKS
       addBox(wallX + inwardSign * 0.11, 3.28, 0, 0.05, 0.06, PLATFORM_LENGTH, ledEmissiveMat);
 
@@ -1215,7 +1840,7 @@ export class StationBuilder {
           map: handle.texture,
           emissiveMap: handle.texture,
           emissive: '#FFFFFF',
-          emissiveIntensity: 0.95,
+          emissiveIntensity: 0.82,
           roughness: 0.2,
           metalness: 0.05,
         }),
@@ -1313,23 +1938,30 @@ export class StationBuilder {
         rampAxis: 'none',
       });
 
-      // Glossy black granite inlay around staircase/escalator landing (matches refs/m7kazimkarabekir.jpg)
+      // Glossy speckled black granite inlay around staircase/escalator landing (matches refs/m7kazimkarabekir.jpg)
       addBox(0, 0.004, 4.9, 5.2, 0.008, 6.2, blackGraniteMat);
 
-      // Continuous yellow tactile paving strips along both PAKS edges + stair landing connectors
+      // Continuous ribbed yellow tactile paving strips along both PAKS edges + stair landing connectors
       addBox(-4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
       addBox(4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(0, 0.007, 6.6, 8.8, 0.014, 0.56, tactileShortMat);
-      addBox(-1.1, 0.007, 4.4, 0.56, 0.014, 4.4, tactileShortMat);
+      addBox(0, 0.007, 6.6, 8.8, 0.014, 0.56, tactileCrossMat);
+      addBox(-1.1, 0.007, 4.4, 0.56, 0.014, 4.4, tactileShortZMat);
 
       // Platform end bulkhead walls (Z = -46 and Z = +46), width 10.9m to clear train body at x ±5.63
       addBox(0, 2.25, -PLATFORM_HALF_LEN - 0.15, 10.9, 4.5, 0.3, wallPanelMat, true);
       addBox(0, 2.25, PLATFORM_HALF_LEN + 0.15, 10.9, 4.5, 0.3, wallPanelMat, true);
+      // Dark skirting & ceiling shadow reveal trim on platform end walls
+      addBox(0, 0.06, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.12, 0.04, skirtingTrimMat);
+      addBox(0, 0.06, PLATFORM_HALF_LEN - 0.02, 10.7, 0.12, 0.04, skirtingTrimMat);
+      addBox(0, 3.72, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
+      addBox(0, 3.72, PLATFORM_HALF_LEN - 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
 
-      // Structural support columns along center line outside the stair shaft
+      // Structural support columns clad in seamed composite panels with dark floor plinth & ceiling collars
       for (const cz of [-32, -16, 16, 32]) {
-        addBox(0, 2.0, cz, 0.65, 4.0, 0.65, wallPanelMat, true);
+        addBox(0, 2.0, cz, 0.65, 4.0, 0.65, columnCladdingMat, true);
         addBox(0, 2.3, cz, 0.69, 0.16, 0.69, pinkAccentMat);
+        addBox(0, 0.07, cz, 0.71, 0.14, 0.71, skirtingTrimMat);
+        addBox(0, 3.74, cz, 0.71, 0.12, 0.71, ceilingShadowTrimMat);
       }
 
       // Full-height PAKS + Track Beds on BOTH sides
@@ -1337,26 +1969,71 @@ export class StationBuilder {
       buildPaksAndTrack('mahmutbey', -5.35, +1, 'MAHMUTBEY', 'left');
       buildPaksAndTrack('yildiz', +5.35, -1, 'YILDIZ', 'left');
 
-      // Exposed dark ceiling slab & open metal grid (y = 3.72m) with square LEDs + accent & red acoustic panels
-      addBox(0, 4.42, 0, 11.2, 0.2, PLATFORM_LENGTH, darkCeilingMat);
+      // Exposed dark ceiling plenum slab (y = 4.42m) SPLIT cleanly around stairwell opening so ZERO slab slices across stairs!
+      const ceilHoleMinX = shaftMinX - 0.12;
+      const ceilHoleMaxX = shaftMaxX + 0.12;
+      const ceilHoleMinZ = STAIR_TOP_Z - 0.15;
+      const ceilHoleMaxZ = CUTOUT_END_Z + 0.14;
 
-      // Longitudinal dark grid beams
-      const longBeamGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.14, PLATFORM_LENGTH));
-      const longBeams = new THREE.InstancedMesh(longBeamGeo, gridMetalMat, 5);
-      for (let b = 0; b < 5; b++) {
-        dummy.position.set(-4.0 + b * 2.0, 3.74, 0);
+      const addPlatformCeilingSlab = (x1: number, x2: number, z1: number, z2: number): void => {
+        const w = x2 - x1;
+        const d = z2 - z1;
+        if (w <= 0.05 || d <= 0.05) return;
+        addBox((x1 + x2) / 2, 4.42, (z1 + z2) / 2, w, 0.2, d, darkCeilingMat);
+      };
+      addPlatformCeilingSlab(-5.6, 5.6, -PLATFORM_HALF_LEN, ceilHoleMinZ);
+      addPlatformCeilingSlab(-5.6, 5.6, ceilHoleMaxZ, PLATFORM_HALF_LEN);
+      addPlatformCeilingSlab(-5.6, ceilHoleMinX, ceilHoleMinZ, ceilHoleMaxZ);
+      addPlatformCeilingSlab(ceilHoleMaxX, 5.6, ceilHoleMinZ, ceilHoleMaxZ);
+
+      // Longitudinal dark ceiling grid beams: outer beams (-4, +4) full-length, inner beams (-2, 0, +2) split around stairwell!
+      const outerLongBeams = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(0.1, 0.14, PLATFORM_LENGTH)),
+        gridMetalMat,
+        2,
+      );
+      [-4.0, 4.0].forEach((bx, i) => {
+        dummy.position.set(bx, 3.74, 0);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        longBeams.setMatrixAt(b, dummy.matrix);
-      }
-      longBeams.instanceMatrix.needsUpdate = true;
-      root.add(longBeams);
+        outerLongBeams.setMatrixAt(i, dummy.matrix);
+      });
+      outerLongBeams.instanceMatrix.needsUpdate = true;
+      root.add(outerLongBeams);
 
-      // Cross grid beams (avoiding stairwell cutout Z in [-8..+4.2])
-      const crossBeamZs: number[] = [];
+      const northInnerLen = ceilHoleMinZ - -PLATFORM_HALF_LEN;
+      const southInnerLen = PLATFORM_HALF_LEN - ceilHoleMaxZ;
+      const innerNorthBeams = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(0.1, 0.14, northInnerLen)),
+        gridMetalMat,
+        3,
+      );
+      const innerSouthBeams = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(0.1, 0.14, southInnerLen)),
+        gridMetalMat,
+        3,
+      );
+      [-2.0, 0.0, 2.0].forEach((bx, i) => {
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+
+        dummy.position.set(bx, 3.74, (-PLATFORM_HALF_LEN + ceilHoleMinZ) / 2);
+        dummy.updateMatrix();
+        innerNorthBeams.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(bx, 3.74, (ceilHoleMaxZ + PLATFORM_HALF_LEN) / 2);
+        dummy.updateMatrix();
+        innerSouthBeams.setMatrixAt(i, dummy.matrix);
+      });
+      innerNorthBeams.instanceMatrix.needsUpdate = true;
+      innerSouthBeams.instanceMatrix.needsUpdate = true;
+      root.add(innerNorthBeams, innerSouthBeams);
+
+      // Cross grid beams (avoiding stairwell cutout, plus crisp framing beams at stairwell north & south edges)
+      const crossBeamZs: number[] = [ceilHoleMinZ, ceilHoleMaxZ];
       for (let z = -44; z <= 44; z += 4) {
-        if (z > STAIR_TOP_Z - 0.5 && z < CUTOUT_END_Z + 0.5) continue;
+        if (z > ceilHoleMinZ - 0.5 && z < ceilHoleMaxZ + 0.5) continue;
         crossBeamZs.push(z);
       }
       const crossBeams = new THREE.InstancedMesh(
@@ -1366,6 +2043,7 @@ export class StationBuilder {
       );
       for (let i = 0; i < crossBeamZs.length; i++) {
         dummy.position.set(0, 3.74, crossBeamZs[i]);
+        dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         crossBeams.setMatrixAt(i, dummy.matrix);
@@ -1379,7 +2057,7 @@ export class StationBuilder {
       const redCoords: Array<[number, number]> = [];
 
       for (let z = -42; z <= 42; z += 4.2) {
-        const inShaftZ = z > STAIR_TOP_Z - 1.2 && z < CUTOUT_END_Z + 1.2;
+        const inShaftZ = z > ceilHoleMinZ - 1.0 && z < ceilHoleMaxZ + 1.0;
         for (const x of [-3.2, 0, 3.2]) {
           if (inShaftZ && Math.abs(x) < 2.2) continue;
           const cellHash = Math.abs(Math.round(z * 1.3 + x * 2.1));
@@ -1440,13 +2118,18 @@ export class StationBuilder {
         root.add(redPanelMesh);
       }
 
-      // Hanging Station Name Signs & Directional Signs
+      // Hanging Station Name Signs, Directional Signs & Glowing Green "Çıkış" Exit Signs
       for (const sz of [-26, -10, 10, 26]) {
         addHangingSign(-3.3, 2.9, sz, 2.5, 0.56, 3.74, stationSignMat, stationSignMat, 0);
         addHangingSign(3.3, 2.9, sz, 2.5, 0.56, 3.74, stationSignMat, stationSignMat, 0);
       }
       addHangingSign(-3.1, 2.88, 6.2, 2.3, 0.52, 3.74, mahmutbeyDirSignMat, mahmutbeyDirSignMat, 0);
       addHangingSign(3.1, 2.88, 6.2, 2.3, 0.52, 3.74, yildizDirSignMat, yildizDirSignMat, 0);
+
+      for (const ez of [-14, 15]) {
+        addGreenExitSign(-3.15, 3.42, ez, 3.74, 0);
+        addGreenExitSign(3.15, 3.42, ez, 3.74, 0);
+      }
 
       // Live LED Departure Screens on both track sides
       for (const lz of [-18, 18]) {
@@ -1486,41 +2169,28 @@ export class StationBuilder {
         rampAxis: 'none',
       });
 
-      // Continuous yellow tactile strip along PAKS edge + connector to stairs
-      addBox(-3.45, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(-1.6, 0.007, 4.0, 3.7, 0.014, 0.56, tactileShortMat);
+      // Glossy black granite inlay at foot of staircase/escalator
+      addBox(shaftMidX, 0.004, 4.1, shaftW + 0.6, 0.008, 4.2, blackGraniteMat);
 
-      // End bulkhead walls (clearing train body at -4.63)
+      // Continuous ribbed yellow tactile strip along PAKS edge + connector to stairs
+      addBox(-3.45, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(-1.6, 0.007, 4.0, 3.7, 0.014, 0.56, tactileCrossMat);
+
+      // End bulkhead walls (clearing train body at -4.63) + dark floor skirting & ceiling reveal trim
       addBox((-4.45 + 3.0) / 2, 2.35, -PLATFORM_HALF_LEN - 0.15, 7.45, 4.7, 0.3, wallPanelMat, true);
       addBox((-4.45 + 3.0) / 2, 2.35, PLATFORM_HALF_LEN + 0.15, 7.45, 4.7, 0.3, wallPanelMat, true);
+      addBox((-4.45 + 2.8) / 2, 0.06, -PLATFORM_HALF_LEN + 0.02, 7.2, 0.12, 0.04, skirtingTrimMat);
+      addBox((-4.45 + 2.8) / 2, 0.06, PLATFORM_HALF_LEN - 0.02, 7.2, 0.12, 0.04, skirtingTrimMat);
 
       // Full-height PAKS + Track Bed on -X side (matches refs/m7yildiz.jpg)
       const sideDir: MetroDirection = station.index === 0 ? 'MAHMUTBEY' : activeDirection;
       const arrowSide: 'left' | 'right' = sideDir === 'MAHMUTBEY' ? 'left' : 'right';
       buildPaksAndTrack(sideDir === 'MAHMUTBEY' ? 'mahmutbey' : 'yildiz', -4.35, +1, sideDir, arrowSide);
 
-      // Curved light-gray architectural cladding wall panels on +X side (matching refs/m7yildiz.jpg)
-      const tunnelTex = this.sharedTunnelTex.clone();
-      tunnelTex.needsUpdate = true;
-      tunnelTex.repeat.set(38, 2);
-      textureDisposers.push(() => tunnelTex.dispose());
-
-      const curvedWallMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: tunnelTex,
-          color: '#D4D8DE',
-          roughness: 0.42,
-          metalness: 0.08,
-          envMapIntensity: 0.9,
-          side: THREE.DoubleSide,
-        }),
-      );
-
-      // Curved profile cylinder arc on +X side (from y=0 at X=+2.8 sloping smoothly inward up to y=3.65 at X=+1.85)
+      // Curved light-gray PBR composite cladding wall panels on +X side (split cleanly around stairwell bay!)
+      const bayMinZ = STAIR_TOP_Z - 0.15;
+      const bayMaxZ = CUTOUT_END_Z + 0.14;
       const wallSegs = 12;
-      const arcPositions: number[] = [];
-      const arcUvs: number[] = [];
-      const arcIndices: number[] = [];
       const profilePts: Array<[number, number]> = [];
       for (let i = 0; i <= wallSegs; i++) {
         const t = i / wallSegs;
@@ -1530,33 +2200,62 @@ export class StationBuilder {
         profilePts.push([x, y]);
       }
 
-      const zSlices = [-PLATFORM_HALF_LEN, PLATFORM_HALF_LEN];
-      for (let zi = 0; zi < zSlices.length; zi++) {
-        const z = zSlices[zi];
-        for (let pi = 0; pi < profilePts.length; pi++) {
-          const [px, py] = profilePts[pi];
-          arcPositions.push(px, py, z);
-          arcUvs.push(zi, pi / wallSegs);
+      const addCurvedWallSpan = (zStart: number, zEnd: number): void => {
+        const spanLen = zEnd - zStart;
+        if (spanLen <= 0.1) return;
+        const spanPbr = clonePbrSet(this.sharedWallCladding, Math.max(1, spanLen / 2.4), 2);
+        const curvedWallMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            map: spanPbr.map,
+            roughnessMap: spanPbr.roughnessMap,
+            bumpMap: spanPbr.bumpMap,
+            bumpScale: 0.018,
+            color: '#DCE1E8',
+            roughness: 1.0,
+            metalness: 0.12,
+            envMapIntensity: 0.98,
+            side: THREE.DoubleSide,
+          }),
+        );
+
+        const arcPositions: number[] = [];
+        const arcUvs: number[] = [];
+        const arcIndices: number[] = [];
+        const zSlices = [zStart, zEnd];
+        for (let zi = 0; zi < zSlices.length; zi++) {
+          const z = zSlices[zi];
+          for (let pi = 0; pi < profilePts.length; pi++) {
+            const [px, py] = profilePts[pi];
+            arcPositions.push(px, py, z);
+            arcUvs.push(zi, pi / wallSegs);
+          }
         }
-      }
-      const stride = profilePts.length;
-      for (let pi = 0; pi < stride - 1; pi++) {
-        const a = pi;
-        const b = pi + 1;
-        const c = stride + pi;
-        const d = stride + pi + 1;
-        arcIndices.push(a, b, d, a, d, c);
-      }
+        const stride = profilePts.length;
+        for (let pi = 0; pi < stride - 1; pi++) {
+          const a = pi;
+          const b = pi + 1;
+          const c = stride + pi;
+          const d = stride + pi + 1;
+          arcIndices.push(a, b, d, a, d, c);
+        }
 
-      const curvedGeo = trackGeo(new THREE.BufferGeometry());
-      curvedGeo.setAttribute('position', new THREE.Float32BufferAttribute(arcPositions, 3));
-      curvedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(arcUvs, 2));
-      curvedGeo.setIndex(arcIndices);
-      curvedGeo.computeVertexNormals();
+        const curvedGeo = trackGeo(new THREE.BufferGeometry());
+        curvedGeo.setAttribute('position', new THREE.Float32BufferAttribute(arcPositions, 3));
+        curvedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(arcUvs, 2));
+        curvedGeo.setIndex(arcIndices);
+        curvedGeo.computeVertexNormals();
 
-      const curvedWallMesh = new THREE.Mesh(curvedGeo, curvedWallMat);
-      curvedWallMesh.receiveShadow = true;
-      root.add(curvedWallMesh);
+        const curvedWallMesh = new THREE.Mesh(curvedGeo, curvedWallMat);
+        curvedWallMesh.receiveShadow = true;
+        root.add(curvedWallMesh);
+
+        // Dark recessed metallic floor skirting channel & upper crown shadow trim (matches refs/m7yildiz.jpg)
+        addBox(2.79, 0.06, (zStart + zEnd) / 2, 0.08, 0.12, spanLen, skirtingTrimMat);
+        addBox(1.88, 3.74, (zStart + zEnd) / 2, 0.12, 0.1, spanLen, ceilingShadowTrimMat);
+      };
+
+      addCurvedWallSpan(-PLATFORM_HALF_LEN, bayMinZ);
+      addCurvedWallSpan(bayMaxZ, PLATFORM_HALF_LEN);
 
       // Curved wall collider on +X edge
       player.addWallCollider({
@@ -1568,14 +2267,8 @@ export class StationBuilder {
         maxZ: PLATFORM_HALF_LEN,
       });
 
-      // Dark vaulted tunnel crown ceiling arch above the platform
-      const vaultGeo = trackGeo(
-        new THREE.CylinderGeometry(4.4, 4.4, PLATFORM_LENGTH, 18, 1, true, -Math.PI * 0.42, Math.PI * 0.84),
-      );
-      vaultGeo.rotateX(Math.PI / 2);
-      const vaultMesh = new THREE.Mesh(vaultGeo, darkCeilingMat);
-      vaultMesh.position.set(-1.3, 1.35, 0);
-      vaultMesh.material = trackMat(
+      // Dark vaulted tunnel crown ceiling arch SPLIT around the stairwell opening (no black arch cutting across stairs!)
+      const vaultMat = trackMat(
         new THREE.MeshStandardMaterial({
           color: '#12151B',
           roughness: 0.9,
@@ -1583,7 +2276,35 @@ export class StationBuilder {
           side: THREE.BackSide,
         }),
       );
-      root.add(vaultMesh);
+      const addVaultSpan = (zStart: number, zEnd: number): void => {
+        const spanLen = zEnd - zStart;
+        if (spanLen <= 0.1) return;
+        const vaultGeo = trackGeo(
+          new THREE.CylinderGeometry(4.4, 4.4, spanLen, 18, 1, true, -Math.PI * 0.42, Math.PI * 0.84),
+        );
+        vaultGeo.rotateX(Math.PI / 2);
+        const vaultMesh = new THREE.Mesh(vaultGeo, vaultMat);
+        vaultMesh.position.set(-1.3, 1.35, (zStart + zEnd) / 2);
+        root.add(vaultMesh);
+      };
+      addVaultSpan(-PLATFORM_HALF_LEN, bayMinZ);
+      addVaultSpan(bayMaxZ, PLATFORM_HALF_LEN);
+
+      // Architectural stairwell-bay ceiling & transition bulkheads sealing the vaulted crown flush beneath concourse slab (y <= 4.68)
+      const bayLen = bayMaxZ - bayMinZ;
+      const bayCenterZ = (bayMinZ + bayMaxZ) / 2;
+      const westWalkW = shaftMinX - 0.12 - -4.45;
+      const westWalkCenterX = (-4.45 + (shaftMinX - 0.12)) / 2;
+      // Flat ceiling over west walkway beside stairs (x in [-4.45 .. shaftMinX - 0.12])
+      addBox(westWalkCenterX, 4.42, bayCenterZ, westWalkW, 0.2, bayLen, darkCeilingMat);
+      // Vertical composite fascia above west PAKS sealing plenum (x = -4.35, y = 3.35 .. 4.68)
+      addBox(-4.35, 4.015, bayCenterZ, 0.2, 1.33, bayLen + 0.2, bulkheadCladdingMat);
+      // North & South vertical portal headers over west walkway closing vault arch into concourse slab (y = 3.82 .. 4.68)
+      addBox(westWalkCenterX, 4.25, bayMinZ, westWalkW + 0.12, 0.86, 0.2, bulkheadCladdingMat);
+      addBox(westWalkCenterX, 4.25, bayMaxZ, westWalkW + 0.12, 0.86, 0.2, bulkheadCladdingMat);
+      // South curved-wall architectural pilaster bridging cut edge cleanly into east stairwell bulkhead
+      addBox(2.67, 1.88, bayMaxZ, 0.38, 3.76, 0.22, bulkheadCladdingMat);
+      addBox(2.67, 0.06, bayMaxZ + 0.12, 0.4, 0.12, 0.04, skirtingTrimMat);
 
       // Suspended perforated tech tray + continuous linear white ceiling LED strips (matches refs/m7yildiz.jpg)
       addBox(-2.95, 3.85, 0, 1.35, 0.08, PLATFORM_LENGTH, gridMetalMat);
@@ -1615,9 +2336,12 @@ export class StationBuilder {
         root.add(wallSignGroup);
       }
 
-      // Live LED Departure Screens & directional sign along the vaulted promenade
+      // Live LED Departure Screens, directional sign & glowing green "Çıkış" exit signs along vaulted promenade
       for (const lz of [-20, 8, 28]) {
         addLiveLedScreen(-2.9, 2.95, lz, 3.85, sideDir);
+      }
+      for (const ez of [-12, 16]) {
+        addGreenExitSign(-2.72, 3.48, ez, 3.85, 0);
       }
       addHangingSign(
         -2.75,

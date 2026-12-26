@@ -42,6 +42,12 @@ export interface TrainDestinationDisplayHandle {
   dispose: () => void;
 }
 
+export interface PbrTextureSet {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+}
+
 const TRANSFER_BADGE_COLORS: Record<string, string> = {
   M2: '#009B4C',
   Metrobüs: '#C9961A',
@@ -677,10 +683,107 @@ export class SignageGenerator {
     ctx.restore();
   }
 
-  public createGraniteTileTextures(): {
-    map: THREE.CanvasTexture;
-    roughnessMap: THREE.CanvasTexture;
+  private configureRepeatColorTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+    const tex = this.configureTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  private configureDataTexture(canvas: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.NoColorSpace;
+    if (repeat) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    tex.anisotropy = this.maxAnisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  public createGlowingExitSignTexture(arrow: 'up' | 'left' | 'right' | 'none' = 'up'): {
+    texture: THREE.CanvasTexture;
+    dispose: () => void;
   } {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d')!;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    // Luminous emerald green emergency/exit lightbox gradient (matches refs/m7kazimkarabekir.jpg)
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 24, w * 0.5, h * 0.5, w * 0.62);
+    grad.addColorStop(0, '#13C964');
+    grad.addColorStop(0.65, '#0BA54E');
+    grad.addColorStop(1, '#077E3B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle crisp inner white frame
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(10, 10, w - 20, h - 20);
+
+    // Left ISO running-person-to-door pictogram
+    const doorX = 40;
+    const doorY = 34;
+    const doorW = 86;
+    const doorH = 124;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(doorX, doorY, doorW, doorH);
+    ctx.fillStyle = '#0A9A49';
+    ctx.fillRect(doorX + 10, doorY + 10, doorW - 20, doorH - 10);
+
+    // Stylized running figure silhouette exiting left door
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(doorX + 54, doorY + 34, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    // Torso
+    ctx.moveTo(doorX + 50, doorY + 48);
+    ctx.lineTo(doorX + 42, doorY + 84);
+    // Forward & trailing arms
+    ctx.moveTo(doorX + 26, doorY + 62);
+    ctx.lineTo(doorX + 48, doorY + 56);
+    ctx.lineTo(doorX + 70, doorY + 70);
+    // Striding legs
+    ctx.moveTo(doorX + 42, doorY + 84);
+    ctx.lineTo(doorX + 26, doorY + 114);
+    ctx.moveTo(doorX + 42, doorY + 84);
+    ctx.lineTo(doorX + 62, doorY + 98);
+    ctx.lineTo(doorX + 54, doorY + 118);
+    ctx.stroke();
+
+    // Bold white Turkish "ÇIKIŞ" label
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textCenterX = arrow === 'none' ? 314 : 272;
+    ctx.font = '800 72px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillText('ÇIKIŞ', textCenterX, h / 2 + 4);
+
+    if (arrow !== 'none') {
+      const arrowGlyph = arrow === 'left' ? '←' : arrow === 'right' ? '→' : '↑';
+      ctx.font = '800 78px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(arrowGlyph, 444, h / 2 + 2);
+    }
+
+    const texture = this.configureTexture(canvas);
+    return {
+      texture,
+      dispose: () => texture.dispose(),
+    };
+  }
+
+  public createGraniteTileTextures(variant: 'light' | 'dark' = 'light'): PbrTextureSet {
     const size = 512;
     const colorCanvas = document.createElement('canvas');
     colorCanvas.width = size;
@@ -692,135 +795,509 @@ export class SignageGenerator {
     roughCanvas.height = size;
     const rctx = roughCanvas.getContext('2d')!;
 
-    cctx.fillStyle = '#9EA4AC';
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bctx = bumpCanvas.getContext('2d')!;
+
+    const isDark = variant === 'dark';
+    const tile = size / 2;
+
+    cctx.fillStyle = isDark ? '#14181F' : '#9FA6B0';
     cctx.fillRect(0, 0, size, size);
 
-    rctx.fillStyle = '#303030'; // Low roughness (~0.19) for polished granite
+    // Polished granite (~0.16 light, ~0.14 dark) when paired with material roughness = 1.0
+    rctx.fillStyle = isDark ? '#242424' : '#292929';
     rctx.fillRect(0, 0, size, size);
 
+    bctx.fillStyle = '#E6E6E6';
+    bctx.fillRect(0, 0, size, size);
+
     // Subtle tile-to-tile tonal variation (2x2 tiles per repeat)
-    const tile = size / 2;
-    const shades = ['#A6ACB4', '#9DA3AB', '#A2A8B0', '#9AA0A8'];
+    const shades = isDark
+      ? ['#1B2028', '#151920', '#1E242D', '#171C24']
+      : ['#B6BCC4', '#ADB4BD', '#B2B9C2', '#A8B0B9'];
+    const roughShades = isDark
+      ? ['#222222', '#262626', '#232323', '#272727']
+      : ['#272727', '#2B2B2B', '#282828', '#2C2C2C'];
+
     for (let ty = 0; ty < 2; ty++) {
       for (let tx = 0; tx < 2; tx++) {
-        cctx.fillStyle = shades[ty * 2 + tx];
+        const idx = ty * 2 + tx;
+        cctx.fillStyle = shades[idx];
         cctx.fillRect(tx * tile + 2, ty * tile + 2, tile - 4, tile - 4);
+        rctx.fillStyle = roughShades[idx];
+        rctx.fillRect(tx * tile + 2, ty * tile + 2, tile - 4, tile - 4);
       }
     }
 
-    // Deterministic granite mineral speckles
-    let seed = 1337;
+    // Deterministic multi-scale granite crystalline speckles (quartz, feldspar, mica)
+    let seed = isDark ? 4919 : 1337;
     const rand = () => {
       seed = (seed * 16807) % 2147483647;
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < 4200; i++) {
+    for (let i = 0; i < 6800; i++) {
       const x = Math.floor(rand() * size);
       const y = Math.floor(rand() * size);
       const v = rand();
-      const s = v > 0.85 ? 2 : 1;
-      cctx.fillStyle = v > 0.55 ? 'rgba(255,255,255,0.14)' : 'rgba(35,40,48,0.16)';
+      const s = v > 0.86 ? 3 : v > 0.52 ? 2 : 1;
+
+      if (isDark) {
+        cctx.fillStyle =
+          v > 0.84
+            ? 'rgba(195,205,220,0.16)'
+            : v > 0.45
+              ? 'rgba(65,74,88,0.22)'
+              : 'rgba(6,8,12,0.34)';
+      } else {
+        cctx.fillStyle =
+          v > 0.72
+            ? 'rgba(255,255,255,0.22)'
+            : v > 0.36
+              ? 'rgba(72,78,88,0.18)'
+              : 'rgba(24,28,36,0.24)';
+      }
       cctx.fillRect(x, y, s, s);
-      rctx.fillStyle = v > 0.5 ? 'rgba(65,65,65,0.22)' : 'rgba(20,20,20,0.22)';
+
+      rctx.fillStyle = v > 0.55 ? 'rgba(58,58,58,0.24)' : 'rgba(18,18,18,0.24)';
       rctx.fillRect(x, y, s, s);
+
+      bctx.fillStyle = v > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(120,120,120,0.10)';
+      bctx.fillRect(x, y, s, s);
     }
 
-    // Crisp grout joints
-    cctx.strokeStyle = 'rgba(42, 48, 56, 0.55)';
+    // Crisp beveled grout seams (diffuse + matte roughness + recessed bump)
+    cctx.strokeStyle = isDark ? 'rgba(8, 10, 14, 0.82)' : 'rgba(42, 48, 56, 0.58)';
     cctx.lineWidth = 3;
-    rctx.strokeStyle = '#C8C8C8'; // Matte grout seams
+    rctx.strokeStyle = isDark ? '#C8C8C8' : '#DCDCDC';
     rctx.lineWidth = 4;
+    bctx.strokeStyle = '#1C1C1C';
+    bctx.lineWidth = 4;
 
     for (const pos of [0, tile]) {
-      cctx.beginPath();
-      cctx.moveTo(pos, 0);
-      cctx.lineTo(pos, size);
-      cctx.moveTo(0, pos);
-      cctx.lineTo(size, pos);
-      cctx.stroke();
-
-      rctx.beginPath();
-      rctx.moveTo(pos, 0);
-      rctx.lineTo(pos, size);
-      rctx.moveTo(0, pos);
-      rctx.lineTo(size, pos);
-      rctx.stroke();
+      for (const ctx of [cctx, rctx, bctx]) {
+        ctx.beginPath();
+        ctx.moveTo(pos, 0);
+        ctx.lineTo(pos, size);
+        ctx.moveTo(0, pos);
+        ctx.lineTo(size, pos);
+        ctx.stroke();
+      }
+      // Subtle highlight lip along tile bevel in bump map
+      bctx.strokeStyle = '#F5F5F5';
+      bctx.lineWidth = 1;
+      bctx.beginPath();
+      bctx.moveTo(pos + 3, 0);
+      bctx.lineTo(pos + 3, size);
+      bctx.moveTo(0, pos + 3);
+      bctx.lineTo(size, pos + 3);
+      bctx.stroke();
+      bctx.strokeStyle = '#1C1C1C';
+      bctx.lineWidth = 4;
     }
 
-    const map = this.configureTexture(colorCanvas);
-    map.wrapS = THREE.RepeatWrapping;
-    map.wrapT = THREE.RepeatWrapping;
+    return {
+      map: this.configureRepeatColorTexture(colorCanvas),
+      roughnessMap: this.configureDataTexture(roughCanvas),
+      bumpMap: this.configureDataTexture(bumpCanvas),
+    };
+  }
 
-    const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-    roughnessMap.wrapS = THREE.RepeatWrapping;
-    roughnessMap.wrapT = THREE.RepeatWrapping;
-    roughnessMap.anisotropy = this.maxAnisotropy;
+  public createWallCladdingTextures(): PbrTextureSet {
+    const size = 512;
+    const colorCanvas = document.createElement('canvas');
+    colorCanvas.width = size;
+    colorCanvas.height = size;
+    const cctx = colorCanvas.getContext('2d')!;
 
-    return { map, roughnessMap };
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = size;
+    roughCanvas.height = size;
+    const rctx = roughCanvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bctx = bumpCanvas.getContext('2d')!;
+
+    // Architectural composite wall cladding (2 cols x 3 rows matching refs/m7yildiz.jpg & m7kazimkarabekir.jpg)
+    const rowYs = [0, 171, 342, 512];
+    const colXs = [0, 256, 512];
+    const panelTones = [
+      ['#CFD5DD', '#CBD1DA'],
+      ['#D4DAE2', '#CFD5DD'],
+      ['#C8CFD8', '#CDD3DC'],
+    ];
+
+    rctx.fillStyle = '#737373'; // ~0.45 satin architectural composite
+    rctx.fillRect(0, 0, size, size);
+    bctx.fillStyle = '#E2E2E2';
+    bctx.fillRect(0, 0, size, size);
+
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 2; c++) {
+        const x = colXs[c];
+        const y = rowYs[r];
+        const pw = colXs[c + 1] - x;
+        const ph = rowYs[r + 1] - y;
+
+        const grad = cctx.createLinearGradient(x, y, x, y + ph);
+        grad.addColorStop(0, panelTones[r][c]);
+        grad.addColorStop(0.55, '#D5DBE3');
+        grad.addColorStop(1, '#C2C8D2');
+        cctx.fillStyle = grad;
+        cctx.fillRect(x, y, pw, ph);
+
+        // Subtle satin roughness variance per panel
+        rctx.fillStyle = (r + c) % 2 === 0 ? '#6E6E6E' : '#7A7A7A';
+        rctx.fillRect(x + 2, y + 2, pw - 4, ph - 4);
+      }
+    }
+
+    // Subtle micro-brushed horizontal composite grain
+    let seed = 7321;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 650; i++) {
+      const y = Math.floor(rand() * size);
+      const x = Math.floor(rand() * size);
+      const len = 24 + Math.floor(rand() * 90);
+      const bright = rand() > 0.5;
+      cctx.fillStyle = bright ? 'rgba(255,255,255,0.045)' : 'rgba(30,36,46,0.045)';
+      cctx.fillRect(x, y, len, 1);
+      rctx.fillStyle = bright ? 'rgba(140,140,140,0.09)' : 'rgba(90,90,90,0.09)';
+      rctx.fillRect(x, y, len, 1);
+    }
+
+    // Deep architectural panel reveal joints + crisp edge highlights
+    cctx.strokeStyle = '#323844';
+    cctx.lineWidth = 4;
+    rctx.strokeStyle = '#DCDCDC';
+    rctx.lineWidth = 5;
+    bctx.strokeStyle = '#181818';
+    bctx.lineWidth = 5;
+
+    for (const y of [0, 171, 342]) {
+      for (const ctx of [cctx, rctx, bctx]) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
+      cctx.fillStyle = 'rgba(255,255,255,0.32)';
+      cctx.fillRect(0, y + 2, size, 1);
+      bctx.fillStyle = '#F6F6F6';
+      bctx.fillRect(0, y + 3, size, 1);
+    }
+    for (const x of [0, 256]) {
+      for (const ctx of [cctx, rctx, bctx]) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, size);
+        ctx.stroke();
+      }
+      cctx.fillStyle = 'rgba(255,255,255,0.28)';
+      cctx.fillRect(x + 2, 0, 1, size);
+      bctx.fillStyle = '#F6F6F6';
+      bctx.fillRect(x + 3, 0, 1, size);
+    }
+
+    return {
+      map: this.configureRepeatColorTexture(colorCanvas),
+      roughnessMap: this.configureDataTexture(roughCanvas),
+      bumpMap: this.configureDataTexture(bumpCanvas),
+    };
+  }
+
+  public createStairTreadTextures(): { tread: PbrTextureSet; riser: PbrTextureSet } {
+    const w = 512;
+    const h = 256;
+
+    // --- 1. Concrete Stair Tread (+Y face: bottom of canvas maps to +Z front nosing edge) ---
+    const tCol = document.createElement('canvas');
+    tCol.width = w;
+    tCol.height = h;
+    const tc = tCol.getContext('2d')!;
+
+    const tRough = document.createElement('canvas');
+    tRough.width = w;
+    tRough.height = h;
+    const tr = tRough.getContext('2d')!;
+
+    const tBump = document.createElement('canvas');
+    tBump.width = w;
+    tBump.height = h;
+    const tb = tBump.getContext('2d')!;
+
+    const treadGrad = tc.createLinearGradient(0, 0, 0, h);
+    treadGrad.addColorStop(0, '#787F8A');
+    treadGrad.addColorStop(0.65, '#8B929D');
+    treadGrad.addColorStop(1, '#828994');
+    tc.fillStyle = treadGrad;
+    tc.fillRect(0, 0, w, h);
+
+    tr.fillStyle = '#929292'; // Matte-satin concrete (~0.57)
+    tr.fillRect(0, 0, w, h);
+    // Subtle center foot-traffic polish
+    const wearGrad = tr.createLinearGradient(0, 0, w, 0);
+    wearGrad.addColorStop(0, 'rgba(155,155,155,0.25)');
+    wearGrad.addColorStop(0.5, 'rgba(105,105,105,0.32)');
+    wearGrad.addColorStop(1, 'rgba(155,155,155,0.25)');
+    tr.fillStyle = wearGrad;
+    tr.fillRect(0, 0, w, h);
+
+    tb.fillStyle = '#909090';
+    tb.fillRect(0, 0, w, h);
+
+    // Deterministic terrazzo/concrete aggregate speckles
+    let seed = 2741;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 4200; i++) {
+      const x = Math.floor(rand() * w);
+      const y = Math.floor(rand() * h);
+      const v = rand();
+      const s = v > 0.8 ? 2 : 1;
+      tc.fillStyle = v > 0.55 ? 'rgba(240,244,250,0.16)' : 'rgba(28,33,40,0.22)';
+      tc.fillRect(x, y, s, s);
+      tb.fillStyle = v > 0.5 ? 'rgba(195,195,195,0.25)' : 'rgba(95,95,95,0.25)';
+      tb.fillRect(x, y, s, s);
+    }
+
+    // Front anti-slip edge nosing band (+Z edge = bottom of canvas y=194..252)
+    tc.fillStyle = '#4B525D';
+    tc.fillRect(0, 192, w, 64);
+    tr.fillStyle = '#606060';
+    tr.fillRect(0, 192, w, 64);
+    tb.fillStyle = '#B8B8B8';
+    tb.fillRect(0, 192, w, 64);
+
+    // 3 gritty carborundum anti-slip grip strips + crisp metallic front nosing lip
+    for (const sy of [200, 218, 236]) {
+      tc.fillStyle = '#1E222A';
+      tc.fillRect(10, sy, w - 20, 10);
+      tc.fillStyle = '#6C7482';
+      tc.fillRect(10, sy + 10, w - 20, 2);
+
+      tr.fillStyle = '#E8E8E8'; // High-grip matte carborundum
+      tr.fillRect(10, sy, w - 20, 10);
+
+      tb.fillStyle = '#181818';
+      tb.fillRect(10, sy, w - 20, 4);
+      tb.fillStyle = '#F2F2F2';
+      tb.fillRect(10, sy + 4, w - 20, 6);
+    }
+
+    // Bright subtle contrast lip right at nosing front edge
+    tc.fillStyle = '#AEB6C2';
+    tc.fillRect(0, 250, w, 6);
+
+    // --- 2. Darker Concrete Stair Riser (+Z vertical face: top of canvas = under nosing shadow) ---
+    const rCol = document.createElement('canvas');
+    rCol.width = w;
+    rCol.height = h;
+    const rc = rCol.getContext('2d')!;
+
+    const rRough = document.createElement('canvas');
+    rRough.width = w;
+    rRough.height = h;
+    const rr = rRough.getContext('2d')!;
+
+    const rBump = document.createElement('canvas');
+    rBump.width = w;
+    rBump.height = h;
+    const rb = rBump.getContext('2d')!;
+
+    const riserGrad = rc.createLinearGradient(0, 0, 0, h);
+    riserGrad.addColorStop(0, '#373D47'); // Shadow directly under overhanging step nosing
+    riserGrad.addColorStop(0.24, '#505763');
+    riserGrad.addColorStop(1, '#5A616E');
+    rc.fillStyle = riserGrad;
+    rc.fillRect(0, 0, w, h);
+
+    rr.fillStyle = '#C4C4C4'; // Matte vertical concrete (~0.77)
+    rr.fillRect(0, 0, w, h);
+
+    rb.fillStyle = '#888888';
+    rb.fillRect(0, 0, w, h);
+
+    for (let i = 0; i < 3200; i++) {
+      const x = Math.floor(rand() * w);
+      const y = Math.floor(rand() * h);
+      const v = rand();
+      const s = v > 0.82 ? 2 : 1;
+      rc.fillStyle = v > 0.55 ? 'rgba(215,222,232,0.10)' : 'rgba(18,22,28,0.20)';
+      rc.fillRect(x, y, s, s);
+      rb.fillStyle = v > 0.5 ? 'rgba(175,175,175,0.22)' : 'rgba(85,85,85,0.22)';
+      rb.fillRect(x, y, s, s);
+    }
+
+    return {
+      tread: {
+        map: this.configureTexture(tCol),
+        roughnessMap: this.configureDataTexture(tRough, false),
+        bumpMap: this.configureDataTexture(tBump, false),
+      },
+      riser: {
+        map: this.configureTexture(rCol),
+        roughnessMap: this.configureDataTexture(rRough, false),
+        bumpMap: this.configureDataTexture(rBump, false),
+      },
+    };
+  }
+
+  public createEscalatorStepTextures(): PbrTextureSet {
+    const w = 512;
+    const h = 256;
+
+    const colCanvas = document.createElement('canvas');
+    colCanvas.width = w;
+    colCanvas.height = h;
+    const cc = colCanvas.getContext('2d')!;
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = w;
+    roughCanvas.height = h;
+    const rc = roughCanvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = w;
+    bumpCanvas.height = h;
+    const bc = bumpCanvas.getContext('2d')!;
+
+    // Dark anodized die-cast aluminum base
+    cc.fillStyle = '#20252E';
+    cc.fillRect(0, 0, w, h);
+    rc.fillStyle = '#B8B8B8';
+    rc.fillRect(0, 0, w, h);
+    bc.fillStyle = '#181818';
+    bc.fillRect(0, 0, w, h);
+
+    // High-density longitudinal metallic cleat grooves across step width
+    const cleatPitch = 10;
+    for (let x = 2; x < w; x += cleatPitch) {
+      // Metallic cleat crest
+      cc.fillStyle = '#4B5360';
+      cc.fillRect(x, 0, 5, h);
+      cc.fillStyle = '#6A7382';
+      cc.fillRect(x + 1, 0, 2, h);
+      // Deep slot
+      cc.fillStyle = '#0D1015';
+      cc.fillRect(x + 5, 0, 5, h);
+
+      rc.fillStyle = '#404040'; // Glossy brushed steel cleat top (~0.25)
+      rc.fillRect(x, 0, 5, h);
+      rc.fillStyle = '#C8C8C8'; // Dark matte recessed groove
+      rc.fillRect(x + 5, 0, 5, h);
+
+      bc.fillStyle = '#F2F2F2';
+      bc.fillRect(x, 0, 5, h);
+      bc.fillStyle = '#141414';
+      bc.fillRect(x + 5, 0, 5, h);
+    }
+
+    // Vivid yellow safety demarcation borders along front (+Z = bottom) & left/right sides
+    const drawYellowBand = (x: number, y: number, bw: number, bh: number) => {
+      cc.fillStyle = M7_COLORS.TACTILE_YELLOW;
+      cc.fillRect(x, y, bw, bh);
+      // Keep cleat slots visible over the yellow safety border for authentic machined look
+      cc.fillStyle = 'rgba(20, 16, 4, 0.42)';
+      for (let gx = Math.floor(x / cleatPitch) * cleatPitch + 5; gx < x + bw; gx += cleatPitch) {
+        if (gx >= x) cc.fillRect(gx, y, 4, bh);
+      }
+      rc.fillStyle = '#686868';
+      rc.fillRect(x, y, bw, bh);
+    };
+
+    // Front safety strip (maps to +Z nosing edge)
+    drawYellowBand(0, h - 34, w, 34);
+    // Left & right side demarcation borders
+    drawYellowBand(0, 0, 24, h);
+    drawYellowBand(w - 24, 0, 24, h);
+
+    return {
+      map: this.configureTexture(colCanvas),
+      roughnessMap: this.configureDataTexture(roughCanvas, false),
+      bumpMap: this.configureDataTexture(bumpCanvas, false),
+    };
+  }
+
+  public createTactileYellowTextures(): PbrTextureSet {
+    const size = 256;
+    const colorCanvas = document.createElement('canvas');
+    colorCanvas.width = size;
+    colorCanvas.height = size;
+    const cc = colorCanvas.getContext('2d')!;
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = size;
+    roughCanvas.height = size;
+    const rc = roughCanvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bc = bumpCanvas.getContext('2d')!;
+
+    cc.fillStyle = M7_COLORS.TACTILE_YELLOW;
+    cc.fillRect(0, 0, size, size);
+    rc.fillStyle = '#C0C0C0'; // Matte recessed tactile channels (~0.75)
+    rc.fillRect(0, 0, size, size);
+    bc.fillStyle = '#242424';
+    bc.fillRect(0, 0, size, size);
+
+    // 6 raised longitudinal tactile guidance ribs per tile width
+    for (let x = 12; x < size; x += 42) {
+      // Left bevel
+      cc.fillStyle = '#F7DA68';
+      cc.fillRect(x, 0, 4, size);
+      // Raised rib crown
+      cc.fillStyle = '#F0C73E';
+      cc.fillRect(x + 4, 0, 12, size);
+      // Right shadow flank
+      cc.fillStyle = '#B58A14';
+      cc.fillRect(x + 16, 0, 6, size);
+
+      rc.fillStyle = '#686868'; // Semi-satin raised tactile bars (~0.41)
+      rc.fillRect(x, 0, 16, size);
+
+      bc.fillStyle = '#B0B0B0';
+      bc.fillRect(x, 0, 3, size);
+      bc.fillStyle = '#F4F4F4';
+      bc.fillRect(x + 3, 0, 13, size);
+      bc.fillStyle = '#707070';
+      bc.fillRect(x + 16, 0, 4, size);
+    }
+
+    // Crisp horizontal tactile tile seams every 128px
+    for (const sy of [0, 128]) {
+      cc.fillStyle = 'rgba(84, 62, 10, 0.55)';
+      cc.fillRect(0, sy, size, 5);
+      rc.fillStyle = '#E0E0E0';
+      rc.fillRect(0, sy, size, 5);
+      bc.fillStyle = '#101010';
+      bc.fillRect(0, sy, size, 6);
+    }
+
+    return {
+      map: this.configureRepeatColorTexture(colorCanvas),
+      roughnessMap: this.configureDataTexture(roughCanvas),
+      bumpMap: this.configureDataTexture(bumpCanvas),
+    };
   }
 
   public createTactileYellowTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.fillStyle = M7_COLORS.TACTILE_YELLOW;
-    ctx.fillRect(0, 0, 256, 256);
-
-    // Raised ribbed tactile paving bars
-    for (let x = 14; x < 256; x += 42) {
-      ctx.fillStyle = '#F3CD4B';
-      ctx.fillRect(x, 0, 14, 256);
-      ctx.fillStyle = '#BA9218';
-      ctx.fillRect(x + 14, 0, 6, 256);
-    }
-
-    // Tile seam
-    ctx.fillStyle = 'rgba(90, 68, 12, 0.45)';
-    ctx.fillRect(0, 0, 256, 4);
-    ctx.fillRect(0, 128, 256, 3);
-
-    const tex = this.configureTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    return tex;
+    return this.createTactileYellowTextures().map;
   }
 
   public createTunnelCladdingTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d')!;
-
-    const grad = ctx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0, '#C8CCD2');
-    grad.addColorStop(0.5, '#D2D6DC');
-    grad.addColorStop(1, '#BCC1C9');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 512);
-
-    // Architectural panel reveal joints matching refs/m7yildiz.jpg
-    ctx.strokeStyle = '#383E48';
-    ctx.lineWidth = 4;
-    for (const y of [0, 170, 340]) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(512, y);
-      ctx.stroke();
-    }
-    for (const x of [0, 256]) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 512);
-      ctx.stroke();
-    }
-
-    const tex = this.configureTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    return tex;
+    return this.createWallCladdingTextures().map;
   }
 
   public createBoardingDecalTexture(): THREE.CanvasTexture {
