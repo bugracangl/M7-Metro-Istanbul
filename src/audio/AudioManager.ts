@@ -1,5 +1,10 @@
-import type { StationData } from '../data/stations';
-import type { PlayerZone } from '../state/MetroState';
+import {
+  MAHMUTBEY_STATION_INDEX,
+  MECIDIYEKOY_STATION_INDEX,
+  YILDIZ_STATION_INDEX,
+  type StationData,
+} from '../data/stations';
+import type { PlayerZone, ServiceLine } from '../state/MetroState';
 
 export interface MotorAudioTelemetry {
   speedRatio: number;
@@ -8,12 +13,30 @@ export interface MotorAudioTelemetry {
   isClosingWarning: boolean;
 }
 
+export interface ArrivalAnnouncementOptions {
+  isTerminal?: boolean;
+  serviceLine?: ServiceLine;
+}
+
+type AnnouncementPriority = 1 | 2; // 1 = APPROACHING, 2 = ARRIVAL (higher priority)
+
+interface QueuedAnnouncement {
+  files: string[];
+  paLevel: number;
+  priority: AnnouncementPriority;
+  preDelayMs: number;
+}
+
 type AudioStateListener = (state: { volume: number; muted: boolean }) => void;
 
 const STORAGE_VOLUME_KEY = 'm7_audio_volume';
 const STORAGE_MUTED_KEY = 'm7_audio_muted';
 const VMAX_MPS = 22.2222;
 const RAIL_JOINT_SPACING_M = 18.0;
+const CHIME_TO_VOICE_PAUSE_MS = 200;
+const BETWEEN_CLIPS_PAUSE_MS = 250;
+const INTERRUPT_RECOVERY_PAUSE_MS = 100;
+const CHIME_DURATION_MS = 1380;
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -41,9 +64,21 @@ export class AudioManager {
   private readonly bufferCache = new Map<string, Promise<AudioBuffer | null>>();
   private readonly listeners = new Set<AudioStateListener>();
 
-  private announcementToken = 0;
+  // Strict single-channel sequential announcement queue + generation cancellation token
+  private announcementGeneration = 0;
+  private announcementQueue: QueuedAnnouncement[] = [];
+  private isAnnouncementPlaying = false;
+  private activeAnnouncementPriority: AnnouncementPriority | 0 = 0;
+
   private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceGain: GainNode | null = null;
+  private activeVoiceResolve: (() => void) | null = null;
+
+  private activeChimeOscs: OscillatorNode[] = [];
+  private activeChimeGain: GainNode | null = null;
+
+  private activeWaitTimer: number | null = null;
+  private activeWaitResolve: (() => void) | null = null;
 
   private railDistanceAcc = 0;
   private warningBeepTimer = 0;
@@ -132,21 +167,11 @@ export class AudioManager {
   }
 
   public stopAnnouncements(): void {
-    this.announcementToken++;
-    if (this.ctx && this.activeVoiceSource && this.activeVoiceGain) {
-      const now = this.ctx.currentTime;
-      const src = this.activeVoiceSource;
-      const gain = this.activeVoiceGain;
-      this.activeVoiceSource = null;
-      this.activeVoiceGain = null;
-      try {
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setTargetAtTime(0, now, 0.015);
-        src.stop(now + 0.05);
-      } catch {
-        // Ignore already-stopped source
-      }
-    }
+    this.announcementGeneration++;
+    this.announcementQueue.length = 0;
+    this.isAnnouncementPlaying = false;
+    this.activeAnnouncementPriority = 0;
+    this.haltActiveAudio();
   }
 
   public playTurnstileBeep(): void {
@@ -224,26 +249,50 @@ export class AudioManager {
     thump.stop(now + 0.14);
   }
 
-  public playApproachingAnnouncement(station: StationData, zone: PlayerZone): void {
+  public playApproachingAnnouncement(
+    station: StationData,
+    zone: PlayerZone,
+    serviceLine: ServiceLine = 'MAIN',
+  ): void {
     if (!this.ctx || !this.paInputGain) return;
-    this.ensureRunning();
     const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.65 : 0;
     if (paLevel <= 0) return;
 
-    const idx = String(station.index).padStart(2, '0');
-    const trFile = `${idx}_approaching_tr.mp3`;
-    const enFile = `${idx}_approaching_en.mp3`;
-    void this.runAnnouncementSequence([trFile, enFile], paLevel);
+    let files: string[];
+    if (station.index === MECIDIYEKOY_STATION_INDEX) {
+      files =
+        serviceLine === 'MAIN'
+          ? ['02_approaching_from_main_tr.mp3', '02_approaching_from_main_en.mp3']
+          : ['02_approaching_from_shuttle_tr.mp3', '02_approaching_from_shuttle_en.mp3'];
+    } else {
+      const idx = String(station.index).padStart(2, '0');
+      files = [`${idx}_approaching_tr.mp3`, `${idx}_approaching_en.mp3`];
+    }
+
+    // Transfer info is spoken as part of this single sequential approaching clip — never parallel
+    this.enqueueAnnouncement(files, paLevel, 1);
   }
 
-  public playArrivalAnnouncement(station: StationData, zone: PlayerZone): void {
+  public playArrivalAnnouncement(
+    station: StationData,
+    zone: PlayerZone,
+    options?: ArrivalAnnouncementOptions,
+  ): void {
     if (!this.ctx || !this.paInputGain) return;
-    this.ensureRunning();
     const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.85 : 0.25;
+    if (paLevel <= 0) return;
 
-    const idx = String(station.index).padStart(2, '0');
-    const arrFile = `${idx}_arrival.mp3`;
-    void this.runAnnouncementSequence([arrFile], paLevel);
+    let files: string[];
+    if (options?.isTerminal && station.index === MAHMUTBEY_STATION_INDEX) {
+      files = ['terminal_mahmutbey_tr.mp3', 'terminal_mahmutbey_en.mp3'];
+    } else if (options?.isTerminal && station.index === YILDIZ_STATION_INDEX) {
+      files = ['terminal_yildiz_tr.mp3', 'terminal_yildiz_en.mp3'];
+    } else {
+      const idx = String(station.index).padStart(2, '0');
+      files = [`${idx}_arrival.mp3`];
+    }
+
+    this.enqueueAnnouncement(files, paLevel, 2);
   }
 
   public update(
@@ -542,44 +591,196 @@ export class AudioManager {
     return buffer;
   }
 
-  private async runAnnouncementSequence(files: string[], paLevel: number): Promise<void> {
-    if (!this.ctx || !this.paInputGain) return;
+  private enqueueAnnouncement(
+    files: string[],
+    paLevel: number,
+    priority: AnnouncementPriority,
+  ): void {
+    if (!this.ctx || !this.paInputGain || files.length === 0 || paLevel <= 0) return;
     this.ensureRunning();
-    this.stopAnnouncements();
-    const token = this.announcementToken;
 
-    // Pre-fetch all clips in parallel while chime plays
-    const bufferPromises = files.map((file) => this.loadAnnouncementBuffer(file));
+    if (this.isAnnouncementPlaying) {
+      if (priority >= this.activeAnnouncementPriority) {
+        // Higher-priority or superseding announcement: immediately stop active clip/chime, clear pending, wait 100ms, then start
+        const generation = ++this.announcementGeneration;
+        this.announcementQueue.length = 0;
+        this.haltActiveAudio();
+        this.announcementQueue.push({
+          files,
+          paLevel,
+          priority,
+          preDelayMs: INTERRUPT_RECOVERY_PAUSE_MS,
+        });
+        void this.drainAnnouncementQueue(generation);
+        return;
+      }
 
-    // 1. Play M7 3-note electric-piano chime through PA
-    this.scheduleM7Chime(paLevel);
-    await this.waitMs(1420);
-    if (token !== this.announcementToken) return;
+      // Lower-priority request while higher-priority plays: keep only latest queued item to play after completion
+      this.announcementQueue = this.announcementQueue.filter((item) => item.priority > priority);
+      this.announcementQueue.push({
+        files,
+        paLevel,
+        priority,
+        preDelayMs: CHIME_TO_VOICE_PAUSE_MS,
+      });
+      return;
+    }
 
-    // 2. Play each decoded MP3 clip sequentially
-    for (let i = 0; i < bufferPromises.length; i++) {
-      const buffer = await bufferPromises[i];
-      if (token !== this.announcementToken) return;
-      if (!buffer || !this.ctx || !this.paInputGain) continue;
+    const generation = ++this.announcementGeneration;
+    this.announcementQueue.push({
+      files,
+      paLevel,
+      priority,
+      preDelayMs: 0,
+    });
+    void this.drainAnnouncementQueue(generation);
+  }
 
-      await this.playBufferThroughPa(buffer, paLevel, token);
-      if (token !== this.announcementToken) return;
+  private async drainAnnouncementQueue(generation: number): Promise<void> {
+    this.isAnnouncementPlaying = true;
+    try {
+      while (generation === this.announcementGeneration && this.announcementQueue.length > 0) {
+        const item = this.announcementQueue.shift()!;
+        this.activeAnnouncementPriority = item.priority;
 
-      if (i < bufferPromises.length - 1) {
-        await this.waitMs(260);
-        if (token !== this.announcementToken) return;
+        // Pre-fetch all clips for this sequence while pre-delay + chime play
+        const bufferPromises = item.files.map((file) => this.loadAnnouncementBuffer(file));
+
+        if (item.preDelayMs > 0) {
+          await this.waitCancellable(item.preDelayMs, generation);
+          if (generation !== this.announcementGeneration) return;
+        }
+
+        // 1. Play M7 3-note electric-piano chime (strictly single-channel)
+        await this.playM7Chime(item.paLevel, generation);
+        if (generation !== this.announcementGeneration) return;
+
+        // 2. Clean 200ms pause before first voice clip
+        await this.waitCancellable(CHIME_TO_VOICE_PAUSE_MS, generation);
+        if (generation !== this.announcementGeneration) return;
+
+        // 3. Play each decoded MP3 clip strictly sequentially (250ms pause between TR -> EN)
+        let playedAnyClip = false;
+        for (let i = 0; i < bufferPromises.length; i++) {
+          const buffer = await bufferPromises[i];
+          if (generation !== this.announcementGeneration) return;
+          if (!buffer || !this.ctx || !this.paInputGain) continue;
+
+          if (playedAnyClip) {
+            await this.waitCancellable(BETWEEN_CLIPS_PAUSE_MS, generation);
+            if (generation !== this.announcementGeneration) return;
+          }
+
+          await this.playClipThroughPa(buffer, item.paLevel, generation);
+          if (generation !== this.announcementGeneration) return;
+          playedAnyClip = true;
+        }
+      }
+    } finally {
+      if (generation === this.announcementGeneration) {
+        this.isAnnouncementPlaying = false;
+        this.activeAnnouncementPriority = 0;
       }
     }
   }
 
-  private scheduleM7Chime(paLevel: number): void {
-    if (!this.ctx || !this.paInputGain) return;
+  private haltActiveAudio(): void {
+    // 1. Cancel any pending sleep timer immediately so superseded coroutine exits cleanly
+    if (this.activeWaitTimer !== null) {
+      window.clearTimeout(this.activeWaitTimer);
+      this.activeWaitTimer = null;
+    }
+    if (this.activeWaitResolve) {
+      const resolve = this.activeWaitResolve;
+      this.activeWaitResolve = null;
+      resolve();
+    }
+
+    // 2. Immediately silence & stop all active chime oscillators
+    if (this.activeChimeGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      const chimeGain = this.activeChimeGain;
+      this.activeChimeGain = null;
+      try {
+        chimeGain.gain.cancelScheduledValues(now);
+        chimeGain.gain.setTargetAtTime(0, now, 0.01);
+      } catch {
+        // Ignore
+      }
+      window.setTimeout(() => {
+        try {
+          chimeGain.disconnect();
+        } catch {
+          // Ignore
+        }
+      }, 60);
+    } else {
+      this.activeChimeGain = null;
+    }
+
+    if (this.activeChimeOscs.length > 0) {
+      const oscs = this.activeChimeOscs;
+      this.activeChimeOscs = [];
+      const stopAt = this.ctx ? this.ctx.currentTime + 0.035 : 0;
+      for (const osc of oscs) {
+        try {
+          osc.stop(stopAt);
+        } catch {
+          // Ignore already-stopped oscillator
+        }
+      }
+    }
+
+    // 3. Immediately silence & stop active MP3 voice source and resolve its Promise
+    if (this.activeVoiceSource) {
+      const src = this.activeVoiceSource;
+      const gain = this.activeVoiceGain;
+      const resolve = this.activeVoiceResolve;
+      this.activeVoiceSource = null;
+      this.activeVoiceGain = null;
+      this.activeVoiceResolve = null;
+      src.onended = null;
+
+      if (this.ctx && gain) {
+        const now = this.ctx.currentTime;
+        try {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setTargetAtTime(0, now, 0.012);
+          src.stop(now + 0.04);
+        } catch {
+          // Ignore already-stopped source
+        }
+      } else {
+        try {
+          src.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      resolve?.();
+    }
+  }
+
+  private async playM7Chime(paLevel: number, generation: number): Promise<void> {
+    if (!this.ctx || !this.paInputGain || generation !== this.announcementGeneration) return;
+    this.ensureRunning();
+
+    // Ensure strict single-channel exclusivity before spawning chime nodes
+    this.haltActiveAudio();
+    if (generation !== this.announcementGeneration || !this.ctx || !this.paInputGain) return;
+
     const now = this.ctx.currentTime + 0.02;
+    const chimeBusGain = this.ctx.createGain();
+    chimeBusGain.gain.setValueAtTime(1.0, now);
+    chimeBusGain.connect(this.paInputGain);
+    this.activeChimeGain = chimeBusGain;
+
+    const oscs: OscillatorNode[] = [];
     // Warm 3-note electric-piano triad arpeggio inspired by Istanbul Metro M7 chime
     const notes = [349.23, 440.0, 523.25]; // F4 -> A4 -> C5
 
     for (let i = 0; i < notes.length; i++) {
-      const start = now + i * 0.32;
+      const start = now + i * 0.28;
       const freq = notes[i];
 
       const osc1 = this.ctx.createOscillator();
@@ -592,34 +793,58 @@ export class AudioManager {
       osc2.type = 'triangle';
       osc2.frequency.setValueAtTime(freq * 2, start);
       overtoneGain.gain.setValueAtTime(0.28, start);
-      overtoneGain.gain.exponentialRampToValueAtTime(0.01, start + 0.45);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.01, start + 0.38);
 
       noteGain.gain.setValueAtTime(0.0001, start);
       noteGain.gain.linearRampToValueAtTime(0.46 * paLevel, start + 0.016);
-      noteGain.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
+      noteGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.78);
 
       osc1.connect(noteGain);
       osc2.connect(overtoneGain);
       overtoneGain.connect(noteGain);
-      noteGain.connect(this.paInputGain);
+      noteGain.connect(chimeBusGain);
 
       osc1.start(start);
       osc2.start(start);
-      osc1.stop(start + 1.2);
-      osc2.stop(start + 1.2);
+      osc1.stop(start + 0.8);
+      osc2.stop(start + 0.8);
+      oscs.push(osc1, osc2);
+    }
+
+    this.activeChimeOscs = oscs;
+    await this.waitCancellable(CHIME_DURATION_MS, generation);
+
+    if (this.activeChimeGain === chimeBusGain) {
+      this.activeChimeGain = null;
+      this.activeChimeOscs = [];
+      try {
+        chimeBusGain.disconnect();
+      } catch {
+        // Ignore
+      }
     }
   }
 
-  private playBufferThroughPa(
+  private playClipThroughPa(
     buffer: AudioBuffer,
     paLevel: number,
-    token: number,
+    generation: number,
   ): Promise<void> {
     return new Promise((resolve) => {
-      if (!this.ctx || !this.paInputGain || token !== this.announcementToken) {
+      if (!this.ctx || !this.paInputGain || generation !== this.announcementGeneration) {
         resolve();
         return;
       }
+
+      // Guarantee no concurrent voice or chime source exists before starting this clip
+      if (this.activeVoiceSource || this.activeChimeOscs.length > 0) {
+        this.haltActiveAudio();
+        if (generation !== this.announcementGeneration || !this.ctx || !this.paInputGain) {
+          resolve();
+          return;
+        }
+      }
+
       this.ensureRunning();
       const source = this.ctx.createBufferSource();
       source.buffer = buffer;
@@ -632,11 +857,18 @@ export class AudioManager {
 
       this.activeVoiceSource = source;
       this.activeVoiceGain = gain;
+      this.activeVoiceResolve = resolve;
 
       source.onended = () => {
         if (this.activeVoiceSource === source) {
           this.activeVoiceSource = null;
           this.activeVoiceGain = null;
+          this.activeVoiceResolve = null;
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // Ignore
         }
         resolve();
       };
@@ -644,6 +876,11 @@ export class AudioManager {
       try {
         source.start();
       } catch {
+        if (this.activeVoiceSource === source) {
+          this.activeVoiceSource = null;
+          this.activeVoiceGain = null;
+          this.activeVoiceResolve = null;
+        }
         resolve();
       }
     });
@@ -733,9 +970,23 @@ export class AudioManager {
     gainParam.setTargetAtTime(target, now, 0.02);
   }
 
-  private waitMs(ms: number): Promise<void> {
+  private waitCancellable(ms: number, generation: number): Promise<void> {
+    if (generation !== this.announcementGeneration || ms <= 0) {
+      return Promise.resolve();
+    }
     return new Promise((resolve) => {
-      window.setTimeout(resolve, ms);
+      if (this.activeWaitTimer !== null) {
+        window.clearTimeout(this.activeWaitTimer);
+        this.activeWaitTimer = null;
+      }
+      this.activeWaitResolve = resolve;
+      this.activeWaitTimer = window.setTimeout(() => {
+        this.activeWaitTimer = null;
+        if (this.activeWaitResolve === resolve) {
+          this.activeWaitResolve = null;
+        }
+        resolve();
+      }, ms);
     });
   }
 

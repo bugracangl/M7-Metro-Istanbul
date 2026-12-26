@@ -335,13 +335,14 @@ export class HUD {
 
   private syncState(): void {
     const station = this.state.getCurrentStation();
+    const serviceTag = this.state.serviceLine === 'SHUTTLE' ? 'Mekik' : 'Ana Hat';
     this.debugStationEl.textContent = station.name;
-    this.debugDirectionEl.textContent = this.state.direction;
+    this.debugDirectionEl.textContent = `${this.state.getDestination()} (${serviceTag})`;
     this.debugZoneEl.textContent = this.state.playerZone;
     this.debugTrainPhaseEl.textContent = this.state.trainPhase;
     this.debugTimeScaleEl.textContent = `${this.state.timeScale}x`;
 
-    const dirLabel = this.state.direction === 'MAHMUTBEY' ? 'Mahmutbey Yönü' : 'Yıldız Yönü';
+    const dirLabel = this.state.getDirectionLabel();
     this.pauseStatusEl.textContent = `${station.name} · ${dirLabel}`;
     this.startStationSelect.value = String(this.state.currentStationIndex);
 

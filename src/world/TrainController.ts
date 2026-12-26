@@ -1,13 +1,28 @@
 import * as THREE from 'three';
 import type { PlayerController } from '../core/PlayerController';
-import { M7_STATIONS, type StationData } from '../data/stations';
-import type { MetroDirection, MetroState, TrainPhase } from '../state/MetroState';
+import {
+  FULYA_STATION_INDEX,
+  M7_STATIONS,
+  MAHMUTBEY_STATION_INDEX,
+  MECIDIYEKOY_STATION_INDEX,
+  YILDIZ_STATION_INDEX,
+  type StationData,
+} from '../data/stations';
+import {
+  getServiceBounds,
+  getTrainDestination,
+  type MetroDirection,
+  type MetroState,
+  type ServiceLine,
+  type TrainDestination,
+  type TrainPhase,
+} from '../state/MetroState';
 import {
   DOOR_CENTERS_Z,
   TRAIN_FLOOR_Y,
-  getPaksSideFor,
+  getStationPaksSide,
+  getStationTrackX,
   getStationTrackXs,
-  getTrackX,
   getTrainPlatformSide,
   getTravelSign,
   type PaksSide,
@@ -16,6 +31,19 @@ import {
 import type { StationManager } from './StationManager';
 import { TrainBuilder, type BuiltTrain } from './TrainBuilder';
 import { TunnelSystem } from './TunnelSystem';
+
+export interface ApproachingEvent {
+  station: StationData;
+  serviceLine: ServiceLine;
+  isTerminal: boolean;
+}
+
+export interface ArrivedEvent {
+  station: StationData;
+  serviceLine: ServiceLine;
+  isTerminal: boolean;
+  fromRide: boolean;
+}
 
 type InternalTrainState =
   | 'WAITING'
@@ -30,6 +58,7 @@ type InternalTrainState =
 
 const INITIAL_ETA = 45;
 const HEADWAY_ETA = 90;
+const TRANSFER_ETA = 18;
 const ARRIVAL_T = 12;
 const ARRIVAL_D = 120;
 const DOCK_PAUSE = 1;
@@ -121,6 +150,9 @@ export class TrainController {
   private platformSide: TrainSide = 'right';
   private paksSide: PaksSide | 'both' = 'mahmutbey';
   private travelSign: 1 | -1 = 1;
+  private arrivalSign: 1 | -1 = 1;
+  private arrivingDestination: TrainDestination = 'MAHMUTBEY';
+  private isIncomingTerminalApproach = false;
 
   private realTime = 0;
   private smoothedPitch = 0;
@@ -134,8 +166,12 @@ export class TrainController {
   private readonly doorsOpeningListeners = new Set<() => void>();
   private readonly doorsClosingWarningListeners = new Set<() => void>();
   private readonly doorsClosingListeners = new Set<() => void>();
-  private readonly approachingListeners = new Set<(nextStation: StationData) => void>();
-  private readonly arrivedListeners = new Set<(station: StationData) => void>();
+  private readonly approachingListeners = new Set<
+    (nextStation: StationData, meta: ApproachingEvent) => void
+  >();
+  private readonly arrivedListeners = new Set<
+    (station: StationData, meta: ArrivedEvent) => void
+  >();
 
   constructor(
     scene: THREE.Scene,
@@ -155,7 +191,7 @@ export class TrainController {
     this.tunnel.setScroll(0);
 
     this.refreshTrack();
-    this.train.setDirection(this.travelSign, this.metroState.direction);
+    this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
     this.setInternalState('WAITING');
     this.etaSec = INITIAL_ETA;
@@ -181,12 +217,16 @@ export class TrainController {
     return () => this.doorsClosingListeners.delete(cb);
   }
 
-  public onApproachingStation(cb: (nextStation: StationData) => void): () => void {
+  public onApproachingStation(
+    cb: (nextStation: StationData, meta: ApproachingEvent) => void,
+  ): () => void {
     this.approachingListeners.add(cb);
     return () => this.approachingListeners.delete(cb);
   }
 
-  public onArrivedStation(cb: (station: StationData) => void): () => void {
+  public onArrivedStation(
+    cb: (station: StationData, meta: ArrivedEvent) => void,
+  ): () => void {
     this.arrivedListeners.add(cb);
     return () => this.arrivedListeners.delete(cb);
   }
@@ -247,7 +287,7 @@ export class TrainController {
     this.tunnel.setStationHole(0);
 
     this.refreshTrack();
-    this.train.setDirection(this.travelSign, this.metroState.direction);
+    this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
     this.speedMps = 0;
     this.accelMps2 = 0;
@@ -332,31 +372,69 @@ export class TrainController {
     this.tunnel.dispose();
   }
 
+  private isPlayerOnOppositePlatformSide(foot: { x: number; y: number; z: number }): boolean {
+    const active = this.stationManager.getActiveStation();
+    if (!active || active.layout !== 'island' || this.metroState.playerZone !== 'PLATFORM') {
+      return false;
+    }
+    return (this.trackX < 0 && foot.x > 0.3) || (this.trackX > 0 && foot.x < -0.3);
+  }
+
   private stepStateMachine(
     sdt: number,
     foot: { x: number; y: number; z: number },
     aboard: boolean,
   ): void {
     const active = this.stationManager.getActiveStation();
+    const stationIndex = this.metroState.currentStationIndex;
 
     switch (this.state) {
       case 'WAITING': {
         this.speedMps = 0;
         this.accelMps2 = 0;
 
+        let desiredService: ServiceLine = this.metroState.serviceLine;
         let desiredDir: MetroDirection = this.metroState.direction;
-        if (active && active.layout === 'island' && this.metroState.playerZone === 'PLATFORM') {
-          if (foot.x < -0.3) desiredDir = 'MAHMUTBEY';
-          else if (foot.x > 0.3) desiredDir = 'YILDIZ';
-        }
-        if (this.metroState.currentStationIndex === 0) {
-          desiredDir = 'YILDIZ';
+
+        if (stationIndex === MECIDIYEKOY_STATION_INDEX) {
+          // Cross-platform transfer at Mecidiyeköy: Side A (-X) = MAIN, Side B (+X) = SHUTTLE
+          if (this.metroState.playerZone === 'PLATFORM') {
+            if (foot.x < -0.3) {
+              desiredService = 'MAIN';
+              desiredDir = 'MAHMUTBEY';
+            } else if (foot.x > 0.3) {
+              desiredService = 'SHUTTLE';
+              desiredDir = 'YILDIZ';
+            }
+          } else {
+            desiredDir = desiredService === 'MAIN' ? 'MAHMUTBEY' : 'YILDIZ';
+          }
+        } else if (stationIndex === YILDIZ_STATION_INDEX) {
+          desiredService = 'SHUTTLE';
+          desiredDir = 'MAHMUTBEY'; // outbound toward Fulya / Mecidiyeköy
+        } else if (stationIndex === FULYA_STATION_INDEX) {
+          desiredService = 'SHUTTLE';
+        } else {
+          // Stations 3..16 belong strictly to MAIN service
+          desiredService = 'MAIN';
+          if (active && active.layout === 'island' && this.metroState.playerZone === 'PLATFORM') {
+            if (foot.x < -0.3) desiredDir = 'MAHMUTBEY';
+            else if (foot.x > 0.3) desiredDir = 'YILDIZ';
+          }
         }
 
-        if (desiredDir !== this.metroState.direction) {
+        if (
+          desiredService !== this.metroState.serviceLine ||
+          desiredDir !== this.metroState.direction
+        ) {
+          const switchedService = desiredService !== this.metroState.serviceLine;
+          this.metroState.serviceLine = desiredService;
           this.metroState.direction = desiredDir;
           this.refreshTrack();
-          this.train.setDirection(this.travelSign, desiredDir);
+          this.train.setDirection(this.arrivalSign, this.arrivingDestination);
+          if (switchedService && stationIndex === MECIDIYEKOY_STATION_INDEX) {
+            this.etaSec = Math.max(ARRIVAL_T + 2, Math.min(this.etaSec, TRANSFER_ETA));
+          }
         }
 
         this.parkTrain();
@@ -371,13 +449,13 @@ export class TrainController {
         this.stateTimer += sdt;
         const u = Math.min(1, this.stateTimer / ARRIVAL_T);
         const rem = 1 - u;
-        this.train.root.position.set(this.trackX, 0, -this.travelSign * ARRIVAL_D * rem * rem);
+        this.train.root.position.set(this.trackX, 0, -this.arrivalSign * ARRIVAL_D * rem * rem);
         this.speedMps = (2 * ARRIVAL_D * rem) / ARRIVAL_T;
         this.accelMps2 = 0;
         this.etaSec = Math.max(0, ARRIVAL_T - this.stateTimer);
 
         if (u >= 1) {
-          this.enterDocked();
+          this.enterDocked(false);
         }
         break;
       }
@@ -405,6 +483,13 @@ export class TrainController {
 
       case 'DWELL': {
         this.stateTimer += sdt;
+        // At Mecidiyeköy, if the disembarked player walks across to the connecting service side, wrap up dwell smoothly
+        if (
+          stationIndex === MECIDIYEKOY_STATION_INDEX &&
+          this.isPlayerOnOppositePlatformSide(foot)
+        ) {
+          this.stateTimer = Math.max(this.stateTimer, DWELL - 2.0);
+        }
         if (this.stateTimer >= DWELL) {
           this.setInternalState('CLOSING_WARNING');
           for (const cb of this.doorsClosingWarningListeners) cb();
@@ -452,10 +537,22 @@ export class TrainController {
         this.tunnel.setScroll(-this.travelSign * prof.dist);
 
         const remaining = RIDE_T - this.rideT;
-        if (!this.approachingAnnounced && remaining <= 20) {
+        // ~25s before arrival at 1x, scaled safely for 5x/10x so announcements never skip or clip
+        const approachTriggerSec = Math.min(
+          RIDE_T - 12,
+          Math.max(25, 16 * this.metroState.timeScale),
+        );
+        if (!this.approachingAnnounced && remaining <= approachTriggerSec) {
           this.approachingAnnounced = true;
           const nextSt = M7_STATIONS[this.nextStationIndex];
-          for (const cb of this.approachingListeners) cb(nextSt);
+          const serviceLine = this.metroState.serviceLine;
+          const [minIdx, maxIdx] = getServiceBounds(serviceLine);
+          const meta: ApproachingEvent = {
+            station: nextSt,
+            serviceLine,
+            isTerminal: nextSt.index === minIdx || nextSt.index === maxIdx,
+          };
+          for (const cb of this.approachingListeners) cb(nextSt, meta);
         }
 
         if (!this.preSwapped) {
@@ -469,8 +566,11 @@ export class TrainController {
         }
 
         if (this.rideT >= RIDE_T) {
+          if (!this.preSwapped) {
+            this.preSwap(S_TOTAL);
+          }
           this.stationManager.setStationOffsetZ(0);
-          this.enterDocked();
+          this.enterDocked(true);
         }
         break;
       }
@@ -483,47 +583,84 @@ export class TrainController {
         this.accelMps2 = DEPART_ACCEL;
 
         if (s >= DEPART_HIDE) {
+          const waitingOnOppositeSide = this.isPlayerOnOppositePlatformSide(foot);
           this.parkTrain();
           this.speedMps = 0;
           this.accelMps2 = 0;
           this.setInternalState('WAITING');
-          this.etaSec = HEADWAY_ETA;
+          this.etaSec = waitingOnOppositeSide ? TRANSFER_ETA : HEADWAY_ETA;
         }
         break;
       }
     }
   }
 
-  private enterDocked(): void {
+  private enterDocked(fromRide: boolean): void {
     this.train.root.position.z = 0;
     this.speedMps = 0;
     this.accelMps2 = 0;
     this.train.attachCollision();
 
     const current = this.metroState.getCurrentStation();
-    for (const cb of this.arrivedListeners) cb(current);
+    const serviceLine = this.metroState.serviceLine;
+    const isTerminal =
+      (serviceLine === 'MAIN' &&
+        (current.index === MECIDIYEKOY_STATION_INDEX ||
+          (current.index === MAHMUTBEY_STATION_INDEX &&
+            (fromRide || this.isIncomingTerminalApproach)))) ||
+      (serviceLine === 'SHUTTLE' &&
+        (current.index === YILDIZ_STATION_INDEX ||
+          current.index === MECIDIYEKOY_STATION_INDEX));
+
+    const arrivedMeta: ArrivedEvent = {
+      station: current,
+      serviceLine,
+      isTerminal,
+      fromRide,
+    };
+    for (const cb of this.arrivedListeners) cb(current, arrivedMeta);
 
     // Automatic terminal direction flip while keeping docked trackX / platformSide / paksSide
-    if (this.metroState.currentStationIndex === 16 && this.metroState.direction === 'MAHMUTBEY') {
-      this.metroState.direction = 'YILDIZ';
-      this.travelSign = getTravelSign('YILDIZ');
-      this.train.setDirection(this.travelSign, 'YILDIZ');
-    } else if (this.metroState.currentStationIndex === 0 && this.metroState.direction === 'YILDIZ') {
-      this.metroState.direction = 'MAHMUTBEY';
-      this.travelSign = getTravelSign('MAHMUTBEY');
-      this.train.setDirection(this.travelSign, 'MAHMUTBEY');
+    if (serviceLine === 'MAIN') {
+      if (current.index === MAHMUTBEY_STATION_INDEX) {
+        this.metroState.direction = 'YILDIZ';
+        this.travelSign = getTravelSign('YILDIZ');
+      } else if (current.index === MECIDIYEKOY_STATION_INDEX) {
+        this.metroState.direction = 'MAHMUTBEY';
+        this.travelSign = getTravelSign('MAHMUTBEY');
+      } else {
+        this.travelSign = getTravelSign(this.metroState.direction);
+      }
+    } else {
+      // SHUTTLE: turns around strictly at Yıldız (0) and Mecidiyeköy (2)
+      if (current.index === YILDIZ_STATION_INDEX) {
+        this.metroState.direction = 'MAHMUTBEY';
+        this.travelSign = getTravelSign('MAHMUTBEY');
+      } else if (current.index === MECIDIYEKOY_STATION_INDEX) {
+        this.metroState.direction = 'YILDIZ';
+        this.travelSign = getTravelSign('YILDIZ');
+      } else {
+        this.travelSign = getTravelSign(this.metroState.direction);
+      }
     }
+
+    const outboundDestination = getTrainDestination(serviceLine, this.metroState.direction);
+    this.train.setDirection(this.travelSign, outboundDestination);
 
     this.setInternalState('DOCK_PAUSE');
   }
 
   private startRide(): void {
+    const serviceLine = this.metroState.serviceLine;
     const dir = this.metroState.direction;
+    const [minIdx, maxIdx] = getServiceBounds(serviceLine);
     const step = dir === 'MAHMUTBEY' ? 1 : -1;
     this.nextStationIndex = Math.max(
-      0,
-      Math.min(M7_STATIONS.length - 1, this.metroState.currentStationIndex + step),
+      minIdx,
+      Math.min(maxIdx, this.metroState.currentStationIndex + step),
     );
+    this.travelSign = getTravelSign(dir);
+    this.train.setDirection(this.travelSign, getTrainDestination(serviceLine, dir));
     this.rideT = 0;
     this.preSwapped = false;
     this.approachingAnnounced = false;
@@ -531,12 +668,13 @@ export class TrainController {
   }
 
   private preSwap(currentDist: number): void {
+    const serviceLine = this.metroState.serviceLine;
     const dir = this.metroState.direction;
     const next = M7_STATIONS[this.nextStationIndex];
-    const newX = getTrackX(next.layout, dir);
+    const newX = getStationTrackX(next.index, next.layout, serviceLine, dir);
     const dx = newX - this.train.root.position.x;
 
-    // Floating-origin X rebase in a single frame so island <-> side_tunnel shift is invisible
+    // Floating-origin X rebase in a single frame so island <-> side_tunnel or Mecidiyeköy track shifts are invisible
     if (Math.abs(dx) > 1e-5) {
       this.train.detachCollision();
       this.train.root.position.x = newX;
@@ -549,7 +687,7 @@ export class TrainController {
 
     this.trackX = newX;
     this.platformSide = getTrainPlatformSide(newX);
-    this.paksSide = getPaksSideFor(next.layout, dir);
+    this.paksSide = getStationPaksSide(next.index, next.layout, serviceLine, dir);
 
     this.stationManager.setStationOffsetZ(this.travelSign * (S_TOTAL - currentDist));
     this.preSwapped = true;
@@ -568,15 +706,50 @@ export class TrainController {
   private refreshTrack(): void {
     const active = this.stationManager.getActiveStation();
     const layout = active ? active.layout : 'island';
+    const stationIndex = this.metroState.currentStationIndex;
+    const serviceLine = this.metroState.serviceLine;
     const dir = this.metroState.direction;
-    this.trackX = getTrackX(layout, dir);
+
+    this.trackX = getStationTrackX(stationIndex, layout, serviceLine, dir);
     this.platformSide = getTrainPlatformSide(this.trackX);
-    this.paksSide = getPaksSideFor(layout, dir);
+    this.paksSide = getStationPaksSide(stationIndex, layout, serviceLine, dir);
     this.travelSign = getTravelSign(dir);
+
+    if (stationIndex === MECIDIYEKOY_STATION_INDEX) {
+      if (serviceLine === 'MAIN') {
+        // Side A (-X): arrives from Çağlayan (+Z -> 0), then departs back to Mahmutbey (+Z)
+        this.arrivalSign = -1;
+        this.arrivingDestination = 'MECİDİYEKÖY';
+        this.isIncomingTerminalApproach = true;
+        this.travelSign = 1;
+      } else {
+        // Side B (+X): arrives from Fulya/Yıldız (-Z -> 0), then departs back to Fulya & Yıldız (-Z)
+        this.arrivalSign = 1;
+        this.arrivingDestination = 'MECİDİYEKÖY';
+        this.isIncomingTerminalApproach = true;
+        this.travelSign = -1;
+      }
+    } else if (stationIndex === YILDIZ_STATION_INDEX) {
+      // Arrives from Fulya (+Z -> 0), then departs back to Fulya & Mecidiyeköy (+Z)
+      this.arrivalSign = -1;
+      this.arrivingDestination = 'YILDIZ';
+      this.isIncomingTerminalApproach = true;
+      this.travelSign = 1;
+    } else if (stationIndex === MAHMUTBEY_STATION_INDEX && this.trackX < 0) {
+      // Side A (-X): arrives from Göztepe (-Z -> 0), then turns around toward Mecidiyeköy (-Z)
+      this.arrivalSign = 1;
+      this.arrivingDestination = 'MAHMUTBEY';
+      this.isIncomingTerminalApproach = true;
+      this.travelSign = -1;
+    } else {
+      this.arrivalSign = this.travelSign;
+      this.arrivingDestination = getTrainDestination(serviceLine, dir);
+      this.isIncomingTerminalApproach = false;
+    }
   }
 
   private parkTrain(): void {
-    this.train.root.position.set(this.trackX, 0, -this.travelSign * PARK);
+    this.train.root.position.set(this.trackX, 0, -this.arrivalSign * PARK);
   }
 
   private setInternalState(next: InternalTrainState): void {
@@ -614,6 +787,7 @@ export class TrainController {
 
   private updateDisplaysAndIndicators(): void {
     const active = this.stationManager.getActiveStation();
+    const serviceLine = this.metroState.serviceLine;
     const dir = this.metroState.direction;
     const isDocked =
       this.state === 'DOCK_PAUSE' ||
@@ -622,7 +796,7 @@ export class TrainController {
       this.state === 'CLOSING_WARNING' ||
       this.state === 'DOORS_CLOSING';
 
-    // Platform LED ETA
+    // Platform LED ETA (mapped accurately to Side A / Side B on island platforms)
     if (active) {
       let ledEta: number | null = null;
       if (this.state === 'WAITING' || this.state === 'ARRIVING') {
@@ -632,21 +806,56 @@ export class TrainController {
       } else if (this.state === 'RIDING' && this.preSwapped) {
         ledEta = Math.max(0, RIDE_T - this.rideT);
       }
-      active.setTrainEta(dir, ledEta, isDocked);
+
+      const ledDir: MetroDirection =
+        active.stationIndex === MECIDIYEKOY_STATION_INDEX
+          ? serviceLine === 'MAIN'
+            ? 'MAHMUTBEY'
+            : 'YILDIZ'
+          : active.stationIndex === MAHMUTBEY_STATION_INDEX
+            ? this.trackX < 0
+              ? 'MAHMUTBEY'
+              : 'YILDIZ'
+            : dir;
+      active.setTrainEta(ledDir, ledEta, isDocked);
     }
 
     // Train interior above-door LCD route strip
     const currentStation = this.metroState.getCurrentStation();
+    const [minIdx, maxIdx] = getServiceBounds(serviceLine);
+    const activeDestination: TrainDestination =
+      this.state === 'WAITING' || this.state === 'ARRIVING'
+        ? this.arrivingDestination
+        : getTrainDestination(serviceLine, dir);
+
     if (isDocked) {
-      this.train.setRouteInfo({ direction: dir, mode: 'current', station: currentStation });
-    } else if (this.state === 'RIDING') {
       this.train.setRouteInfo({
         direction: dir,
+        serviceLine,
+        destination: activeDestination,
+        mode: 'current',
+        station: currentStation,
+        isTerminal: false,
+      });
+    } else if (this.state === 'RIDING') {
+      const nextSt = M7_STATIONS[this.nextStationIndex];
+      this.train.setRouteInfo({
+        direction: dir,
+        serviceLine,
+        destination: activeDestination,
         mode: 'next',
-        station: M7_STATIONS[this.nextStationIndex],
+        station: nextSt,
+        isTerminal: nextSt.index === minIdx || nextSt.index === maxIdx,
       });
     } else {
-      this.train.setRouteInfo({ direction: dir, mode: 'next', station: currentStation });
+      this.train.setRouteInfo({
+        direction: dir,
+        serviceLine,
+        destination: activeDestination,
+        mode: 'next',
+        station: currentStation,
+        isTerminal: this.isIncomingTerminalApproach,
+      });
     }
 
     // Flashing door-closing warning indicators

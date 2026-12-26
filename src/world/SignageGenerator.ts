@@ -1,6 +1,16 @@
 import * as THREE from 'three';
-import { M7_COLORS, M7_STATIONS, type StationData } from '../data/stations';
-import type { MetroDirection } from '../state/MetroState';
+import {
+  M7_COLORS,
+  M7_STATIONS,
+  MECIDIYEKOY_STATION_INDEX,
+  type StationData,
+} from '../data/stations';
+import {
+  getDirectionDisplayLabel,
+  getServiceBounds,
+  type MetroDirection,
+  type ServiceLine,
+} from '../state/MetroState';
 
 export interface WayfindingSignOptions {
   title: string;
@@ -18,12 +28,14 @@ export interface LiveLedOverride {
 export interface LiveLedScreenHandle {
   texture: THREE.CanvasTexture;
   update: (simSeconds: number, override?: LiveLedOverride | null) => void;
-  setDirection: (direction: MetroDirection) => void;
+  setDirection: (direction: MetroDirection, destinationText?: string) => void;
   dispose: () => void;
 }
 
 export interface TrainLcdInfo {
   direction: MetroDirection;
+  serviceLine: ServiceLine;
+  destinationName: string;
   modeLabel: string;
   stationName: string;
   transferText: string;
@@ -309,7 +321,10 @@ export class SignageGenerator {
     };
   }
 
-  public createLiveLedScreen(initialDirection: MetroDirection): LiveLedScreenHandle {
+  public createLiveLedScreen(
+    initialDirection: MetroDirection,
+    initialDestinationText?: string,
+  ): LiveLedScreenHandle {
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
     canvas.height = 288;
@@ -317,6 +332,7 @@ export class SignageGenerator {
     const texture = this.configureTexture(canvas);
 
     let direction: MetroDirection = initialDirection;
+    let destinationOverride: string | undefined = initialDestinationText;
     let lastKey = '';
     // Base simulated clock starting at 14:05
     const baseClockMinutes = 14 * 60 + 5;
@@ -345,7 +361,8 @@ export class SignageGenerator {
       const hours = Math.floor(totalClockMin / 60) % 24;
       const mins = totalClockMin % 60;
       const clockText = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
-      const destText = direction === 'MAHMUTBEY' ? 'Mahmutbey' : 'Yıldız';
+      const destText =
+        destinationOverride ?? (direction === 'MAHMUTBEY' ? 'Mahmutbey' : 'Mecidiyeköy');
 
       const stateKey = `${destText}|${firstEta}|${secondEta}|${clockText}`;
       if (stateKey === lastKey) return;
@@ -372,11 +389,12 @@ export class SignageGenerator {
       const row1Y = 82;
       const row2Y = 208;
 
-      ctx.font = '700 62px Consolas, "Courier New", monospace';
+      const destFontSize = destText.length > 11 ? 52 : destText.length > 9 ? 58 : 62;
+      ctx.font = `700 ${destFontSize}px Consolas, "Courier New", monospace`;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#FFF0B8';
-      ctx.fillText(destText, 38, row1Y);
-      ctx.fillText(destText, 38, row2Y);
+      ctx.fillText(destText, 38, row1Y, 415);
+      ctx.fillText(destText, 38, row2Y, 415);
 
       ctx.textAlign = 'right';
       ctx.font = '700 60px Consolas, "Courier New", monospace';
@@ -410,9 +428,10 @@ export class SignageGenerator {
     return {
       texture,
       update: render,
-      setDirection: (nextDir: MetroDirection) => {
-        if (direction === nextDir) return;
+      setDirection: (nextDir: MetroDirection, nextDestText?: string) => {
+        if (direction === nextDir && destinationOverride === nextDestText) return;
         direction = nextDir;
+        destinationOverride = nextDestText;
         lastKey = '';
         render(0);
       },
@@ -426,6 +445,8 @@ export class SignageGenerator {
     currentStationIndex: number,
     direction: MetroDirection,
     arrowSide: 'left' | 'right',
+    serviceLine: ServiceLine = currentStationIndex < MECIDIYEKOY_STATION_INDEX ? 'SHUTTLE' : 'MAIN',
+    headerLabelOverride?: string,
   ): { texture: THREE.CanvasTexture; dispose: () => void } {
     const canvas = document.createElement('canvas');
     canvas.width = 2048;
@@ -446,7 +467,9 @@ export class SignageGenerator {
     // Header row: Navy circle with arrow + direction text
     const headerCenterY = 148;
     const arrowText = arrowSide === 'left' ? '←' : '→';
-    const headerLabel = direction === 'MAHMUTBEY' ? 'Mahmutbey Yönü' : 'Yıldız Yönü';
+    const headerLabel =
+      headerLabelOverride ??
+      getDirectionDisplayLabel(serviceLine, direction, currentStationIndex);
 
     ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
     ctx.beginPath();
@@ -459,8 +482,15 @@ export class SignageGenerator {
     ctx.textBaseline = 'middle';
     ctx.fillText(arrowText, 140, headerCenterY + 3);
 
+    const maxHeaderW = w - 260;
+    let headerSize = 84;
+    ctx.font = `700 ${headerSize}px "Segoe UI", Arial, sans-serif`;
+    const measuredHeader = ctx.measureText(headerLabel).width;
+    if (measuredHeader > maxHeaderW) {
+      headerSize = Math.max(52, Math.floor((headerSize * maxHeaderW) / measuredHeader));
+      ctx.font = `700 ${headerSize}px "Segoe UI", Arial, sans-serif`;
+    }
     ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-    ctx.font = '700 84px "Segoe UI", Arial, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(headerLabel, 214, headerCenterY + 4);
@@ -480,6 +510,10 @@ export class SignageGenerator {
       orderedStations.reverse();
     }
 
+    const [serviceMin, serviceMax] = getServiceBounds(serviceLine);
+    const isInActiveService = (stationIdx: number): boolean =>
+      stationIdx >= serviceMin && stationIdx <= serviceMax;
+
     const lineY = 548;
     const startX = 112;
     const endX = w - 112;
@@ -492,7 +526,7 @@ export class SignageGenerator {
       return stationIdx > currentStationIndex;
     };
 
-    // Draw line segments between consecutive stations
+    // Draw line segments between consecutive stations (all 17 stations visible; connecting branch dashed)
     ctx.lineCap = 'butt';
     ctx.lineWidth = 18;
     for (let i = 0; i < orderedStations.length - 1; i++) {
@@ -501,20 +535,34 @@ export class SignageGenerator {
       const x1 = startX + i * stepX;
       const x2 = startX + (i + 1) * stepX;
 
+      const segmentInService = isInActiveService(a.index) && isInActiveService(b.index);
       const segmentPassed = isStationPassed(a.index) || isStationPassed(b.index);
-      ctx.strokeStyle = segmentPassed ? '#A5ABB4' : M7_COLORS.LINE_PINK;
-      ctx.beginPath();
-      ctx.moveTo(x1, lineY);
-      ctx.lineTo(x2, lineY);
-      ctx.stroke();
+
+      if (!segmentInService) {
+        ctx.save();
+        ctx.setLineDash([18, 12]);
+        ctx.strokeStyle = '#C892AB';
+        ctx.beginPath();
+        ctx.moveTo(x1, lineY);
+        ctx.lineTo(x2, lineY);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.strokeStyle = segmentPassed ? '#A5ABB4' : M7_COLORS.LINE_PINK;
+        ctx.beginPath();
+        ctx.moveTo(x1, lineY);
+        ctx.lineTo(x2, lineY);
+        ctx.stroke();
+      }
     }
 
-    // Draw station ticks, nodes, angled names, and transfer badges
+    // Draw station ticks, nodes, angled names, transfer badges, and Mecidiyeköy "Mekik Aktarma" badge
     for (let i = 0; i < orderedStations.length; i++) {
       const st = orderedStations[i];
       const x = startX + i * stepX;
       const isCurrent = st.index === currentStationIndex;
-      const passed = isStationPassed(st.index);
+      const inService = isInActiveService(st.index);
+      const passed = inService && isStationPassed(st.index);
       const hasTransfers = st.transfers.length > 0;
 
       // Vertical tick or transfer stem
@@ -547,7 +595,11 @@ export class SignageGenerator {
         ctx.stroke();
       } else {
         // Upward station tick
-        ctx.strokeStyle = passed ? '#A5ABB4' : M7_COLORS.LINE_PINK;
+        ctx.strokeStyle = !inService
+          ? '#C892AB'
+          : passed
+            ? '#A5ABB4'
+            : M7_COLORS.LINE_PINK;
         ctx.lineWidth = 10;
         ctx.beginPath();
         ctx.moveTo(x, lineY);
@@ -589,6 +641,41 @@ export class SignageGenerator {
         }
       }
 
+      // Clear "Mekik Aktarma" badge at Mecidiyeköy (index 2)
+      if (st.index === MECIDIYEKOY_STATION_INDEX) {
+        const pillW = 220;
+        const pillH = 44;
+        const pillR = 22;
+        const pillX = Math.max(24, Math.min(w - pillW - 24, x - pillW / 2));
+        const pillY = lineY + 126;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pillX + pillR, pillY);
+        ctx.lineTo(pillX + pillW - pillR, pillY);
+        ctx.arcTo(pillX + pillW, pillY, pillX + pillW, pillY + pillR, pillR);
+        ctx.lineTo(pillX + pillW, pillY + pillH - pillR);
+        ctx.arcTo(pillX + pillW, pillY + pillH, pillX + pillW - pillR, pillY + pillH, pillR);
+        ctx.lineTo(pillX + pillR, pillY + pillH);
+        ctx.arcTo(pillX, pillY + pillH, pillX, pillY + pillH - pillR, pillR);
+        ctx.lineTo(pillX, pillY + pillR);
+        ctx.arcTo(pillX, pillY, pillX + pillR, pillY, pillR);
+        ctx.closePath();
+
+        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Mekik Aktarma', pillX + pillW / 2, pillY + pillH / 2 + 1);
+        ctx.restore();
+      }
+
       // Angled station name above the line
       ctx.save();
       ctx.translate(x - 4, lineY - 36);
@@ -600,7 +687,9 @@ export class SignageGenerator {
         ? '#146C43'
         : passed
           ? '#969CA6'
-          : M7_COLORS.SIGNAGE_NAVY;
+          : inService
+            ? M7_COLORS.SIGNAGE_NAVY
+            : '#4D5A78';
       ctx.font = `${isCurrent ? 800 : 700} 30px "Segoe UI", Arial, sans-serif`;
 
       const wrapped = MULTI_LINE_STATION_LABELS[st.name];
@@ -1392,49 +1481,72 @@ export class SignageGenerator {
       ctx.fillStyle = '#0B1020';
       ctx.fillRect(0, 0, w, h);
 
-      // Left M7 pink header block (0..230 px)
+      // Left M7 pink header block (0..252 px)
+      const headerW = 252;
       ctx.fillStyle = M7_COLORS.LINE_PINK;
-      ctx.fillRect(0, 0, 230, h);
+      ctx.fillRect(0, 0, headerW, h);
 
-      this.drawM7Logo(ctx, 56, h / 2, 42);
+      this.drawM7Logo(ctx, 54, h / 2, 40);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 26px "Segoe UI", Arial, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      const dirTop = info.direction === 'MAHMUTBEY' ? 'Mahmutbey' : 'Yıldız';
-      ctx.fillText(dirTop, 108, h / 2 - 16);
-      ctx.fillText('Yönü', 108, h / 2 + 18);
+      const dirTop = info.destinationName;
+      let dirFontSize = 26;
+      ctx.font = `700 ${dirFontSize}px "Segoe UI", Arial, sans-serif`;
+      const maxDirW = headerW - 114;
+      const measuredDir = ctx.measureText(dirTop).width;
+      if (measuredDir > maxDirW) {
+        dirFontSize = Math.max(19, Math.floor((dirFontSize * maxDirW) / measuredDir));
+        ctx.font = `700 ${dirFontSize}px "Segoe UI", Arial, sans-serif`;
+      }
+      ctx.fillText(dirTop, 104, info.serviceLine === 'SHUTTLE' ? h / 2 - 24 : h / 2 - 16);
+      ctx.font = '700 24px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('Yönü', 104, info.serviceLine === 'SHUTTLE' ? h / 2 + 4 : h / 2 + 18);
 
-      // Mode label ("Gelecek İstasyon" / "İstasyon")
+      if (info.serviceLine === 'SHUTTLE') {
+        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.fillRect(104, h / 2 + 22, 86, 22);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 14px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('MEKİK', 147, h / 2 + 34);
+        ctx.textAlign = 'left';
+      }
+
+      const contentX = headerW + 24;
+      const maxContentW = w - contentX - 20;
+
+      // Mode label ("Gelecek İstasyon" / "İstasyon" / "Son İstasyon")
       ctx.fillStyle = '#9FB3D9';
-      ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(info.modeLabel, 260, 40);
+      ctx.font = '600 23px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(info.modeLabel, contentX, 36, maxContentW);
 
-      // Station name (auto-fit up to 54px, max width 740)
-      let nameSize = 54;
+      // Station name (auto-fit up to 52px)
+      let nameSize = 52;
       ctx.font = `700 ${nameSize}px "Segoe UI", Arial, sans-serif`;
       const measured = ctx.measureText(info.stationName).width;
-      if (measured > 740) {
-        nameSize = Math.max(30, Math.floor((nameSize * 740) / measured));
+      if (measured > maxContentW) {
+        nameSize = Math.max(30, Math.floor((nameSize * maxContentW) / measured));
         ctx.font = `700 ${nameSize}px "Segoe UI", Arial, sans-serif`;
       }
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(info.stationName, 260, 92);
+      ctx.fillText(info.stationName, contentX, 88);
 
       // Transfer text in turquoise
       if (info.transferText) {
         ctx.fillStyle = M7_COLORS.TRAIN_TURQUOISE;
-        ctx.font = '600 22px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(info.transferText, 260, 134, 740);
+        ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(info.transferText, contentX, 130, maxContentW);
       }
 
-      // 17-station progress dots bar at y = 152 from x = 260 to 1000
-      const barStartX = 260;
-      const barEndX = 1000;
-      const barY = 152;
+      // 17-station progress dots bar at y = 150
+      const barStartX = contentX;
+      const barEndX = w - 24;
+      const barY = 150;
       const total = M7_STATIONS.length;
       const step = (barEndX - barStartX) / (total - 1);
+      const [serviceMin, serviceMax] = getServiceBounds(info.serviceLine);
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
       ctx.lineWidth = 2;
@@ -1447,19 +1559,31 @@ export class SignageGenerator {
         const stationIdx = info.direction === 'MAHMUTBEY' ? i : total - 1 - i;
         const x = barStartX + i * step;
         const isCurrent = stationIdx === info.currentIndex;
+        const inService = stationIdx >= serviceMin && stationIdx <= serviceMax;
         const passed =
-          info.direction === 'MAHMUTBEY'
+          inService &&
+          (info.direction === 'MAHMUTBEY'
             ? stationIdx < info.currentIndex
-            : stationIdx > info.currentIndex;
+            : stationIdx > info.currentIndex);
 
         ctx.fillStyle = isCurrent
           ? '#1DB46A'
-          : passed
-            ? '#7D8591'
-            : M7_COLORS.LINE_PINK;
+          : !inService
+            ? 'rgba(236, 147, 181, 0.32)'
+            : passed
+              ? '#7D8591'
+              : M7_COLORS.LINE_PINK;
         ctx.beginPath();
         ctx.arc(x, barY, isCurrent ? 5.5 : 3.5, 0, Math.PI * 2);
         ctx.fill();
+
+        if (stationIdx === MECIDIYEKOY_STATION_INDEX && !isCurrent) {
+          ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(x, barY, 5.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       }
 
       texture.needsUpdate = true;
@@ -1473,7 +1597,7 @@ export class SignageGenerator {
     return {
       texture,
       update: (info: TrainLcdInfo) => {
-        const key = `${info.direction}|${info.modeLabel}|${info.stationName}|${info.transferText}|${info.currentIndex}`;
+        const key = `${info.direction}|${info.serviceLine}|${info.destinationName}|${info.modeLabel}|${info.stationName}|${info.transferText}|${info.currentIndex}`;
         if (key === lastKey) return;
         lastKey = key;
         lastInfo = info;
@@ -1503,8 +1627,9 @@ export class SignageGenerator {
       ctx.fillStyle = '#050608';
       ctx.fillRect(0, 0, w, h);
 
+      const fontSize = text.length >= 11 ? 62 : text.length >= 9 ? 70 : 76;
       ctx.fillStyle = '#FFB238';
-      ctx.font = '700 76px Consolas, "Courier New", monospace';
+      ctx.font = `700 ${fontSize}px Consolas, "Courier New", monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, w / 2, h / 2 + 4, w - 36);

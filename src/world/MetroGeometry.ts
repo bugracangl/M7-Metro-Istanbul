@@ -1,5 +1,5 @@
-import type { StationLayout } from '../data/stations';
-import type { MetroDirection } from '../state/MetroState';
+import { MECIDIYEKOY_STATION_INDEX, type StationLayout } from '../data/stations';
+import type { MetroDirection, ServiceLine } from '../state/MetroState';
 
 export type PaksSide = 'mahmutbey' | 'yildiz';
 export type TrainSide = 'left' | 'right'; // train-local -X / +X
@@ -38,6 +38,24 @@ export function getTrackX(layout: StationLayout, d: MetroDirection): number {
     : ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS; // +7.10
 }
 
+export function getStationTrackX(
+  stationIndex: number,
+  layout: StationLayout,
+  serviceLine: ServiceLine,
+  d: MetroDirection,
+): number {
+  if (layout === 'side_tunnel') {
+    return SIDE_TUNNEL_PAKS_X - TRACK_OFFSET_FROM_PAKS; // -6.10
+  }
+  // Mecidiyeköy (index 2): Side A (-X) is strictly MAIN, Side B (+X) is strictly SHUTTLE
+  if (stationIndex === MECIDIYEKOY_STATION_INDEX) {
+    return serviceLine === 'MAIN'
+      ? -(ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS) // -7.10
+      : ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS; // +7.10
+  }
+  return getTrackX(layout, d);
+}
+
 export function getStationTrackXs(layout: StationLayout): number[] {
   if (layout === 'side_tunnel') {
     return [SIDE_TUNNEL_PAKS_X - TRACK_OFFSET_FROM_PAKS];
@@ -51,6 +69,19 @@ export function getStationTrackXs(layout: StationLayout): number[] {
 export function getPaksSideFor(layout: StationLayout, d: MetroDirection): PaksSide | 'both' {
   if (layout === 'side_tunnel') return 'both';
   return d === 'MAHMUTBEY' ? 'mahmutbey' : 'yildiz';
+}
+
+export function getStationPaksSide(
+  stationIndex: number,
+  layout: StationLayout,
+  serviceLine: ServiceLine,
+  d: MetroDirection,
+): PaksSide | 'both' {
+  if (layout === 'side_tunnel') return 'both';
+  if (stationIndex === MECIDIYEKOY_STATION_INDEX) {
+    return serviceLine === 'MAIN' ? 'mahmutbey' : 'yildiz';
+  }
+  return getPaksSideFor(layout, d);
 }
 
 export const getTrainPlatformSide = (trackX: number): TrainSide => (trackX < 0 ? 'right' : 'left');

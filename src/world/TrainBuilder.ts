@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { PlayerController, WalkableSurface, WallCollider } from '../core/PlayerController';
-import { M7_COLORS, type StationData } from '../data/stations';
-import type { MetroDirection } from '../state/MetroState';
+import {
+  M7_COLORS,
+  MECIDIYEKOY_STATION_INDEX,
+  type StationData,
+} from '../data/stations';
+import {
+  getDestinationDisplayName,
+  type MetroDirection,
+  type ServiceLine,
+  type TrainDestination,
+} from '../state/MetroState';
 import {
   CAR_BODY_LENGTH,
   CAR_CENTERS_Z,
@@ -20,8 +29,11 @@ import type { SignageGenerator } from './SignageGenerator';
 
 export interface TrainRouteInfo {
   direction: MetroDirection;
+  serviceLine: ServiceLine;
+  destination: TrainDestination;
   mode: 'next' | 'current';
   station: StationData;
+  isTerminal?: boolean;
 }
 
 export interface BuiltTrain {
@@ -30,7 +42,7 @@ export interface BuiltTrain {
   attachCollision(): void;
   detachCollision(): void;
   isCollisionAttached(): boolean;
-  setDirection(travelSign: 1 | -1, direction: MetroDirection): void;
+  setDirection(travelSign: 1 | -1, destination: TrainDestination): void;
   setRouteInfo(info: TrainRouteInfo): void;
   setDoorWarning(level: number): void;
   isPointInside(x: number, y: number, z: number): boolean;
@@ -917,8 +929,8 @@ export class TrainBuilder {
       }
     };
 
-    const setDirection = (travelSign: 1 | -1, direction: MetroDirection): void => {
-      destDisplay.setText(direction);
+    const setDirection = (travelSign: 1 | -1, destination: TrainDestination): void => {
+      destDisplay.setText(destination);
       const frontIsA = travelSign > 0;
       headlightInst.setColorAt(0, frontIsA ? frontColor : rearColor);
       headlightInst.setColorAt(1, frontIsA ? rearColor : frontColor);
@@ -935,11 +947,34 @@ export class TrainBuilder {
     };
 
     const setRouteInfo = (info: TrainRouteInfo): void => {
+      const modeLabel =
+        info.mode === 'next'
+          ? info.isTerminal
+            ? 'Gelecek İstasyon · Son İstasyon'
+            : 'Gelecek İstasyon'
+          : info.isTerminal
+            ? 'Son İstasyon'
+            : 'İstasyon';
+
+      let transferText = info.station.transferTextTr
+        ? `Aktarma: ${info.station.transferTextTr}`
+        : '';
+
+      if (info.station.index === MECIDIYEKOY_STATION_INDEX) {
+        const crossPlatformHint =
+          info.serviceLine === 'MAIN'
+            ? 'Karşı Peron: Fulya - Yıldız Mekik'
+            : 'Karşı Peron: Mahmutbey Ana Hat';
+        transferText = `${crossPlatformHint} · M2, Metrobüs`;
+      }
+
       trainLcd.update({
         direction: info.direction,
-        modeLabel: info.mode === 'next' ? 'Gelecek İstasyon' : 'İstasyon',
+        serviceLine: info.serviceLine,
+        destinationName: getDestinationDisplayName(info.destination),
+        modeLabel,
         stationName: info.station.name,
-        transferText: info.station.transferTextTr ? `Aktarma: ${info.station.transferTextTr}` : '',
+        transferText,
         currentIndex: info.station.index,
       });
     };

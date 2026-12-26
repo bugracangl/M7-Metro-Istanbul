@@ -39,16 +39,23 @@ function bootstrap(): void {
     audioManager.playTurnstileBeep();
   });
 
-  trainController.onApproachingStation((nextStation) => {
-    audioManager.playApproachingAnnouncement(nextStation, metroState.playerZone);
+  trainController.onApproachingStation((nextStation, meta) => {
+    audioManager.playApproachingAnnouncement(
+      nextStation,
+      metroState.playerZone,
+      meta.serviceLine,
+    );
+  });
+
+  trainController.onArrivedStation((station, meta) => {
+    audioManager.playArrivalAnnouncement(station, metroState.playerZone, {
+      isTerminal: meta.isTerminal,
+      serviceLine: meta.serviceLine,
+    });
   });
 
   trainController.onDoorsOpening(() => {
     audioManager.playDoorPneumaticHiss(metroState.playerZone);
-    audioManager.playArrivalAnnouncement(
-      metroState.getCurrentStation(),
-      metroState.playerZone,
-    );
   });
 
   trainController.onDoorsClosing(() => {
@@ -138,6 +145,7 @@ function bootstrap(): void {
         return;
       }
       audioManager.stopAnnouncements();
+      trainController.prepareForStationJump();
       stationManager.cycleStation();
       trainController.resetForNewStation();
     } else if (event.code === 'F9') {

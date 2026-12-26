@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import type { InteractionSystem } from '../core/InteractionSystem';
 import type { PlayerController, WallCollider } from '../core/PlayerController';
-import { M7_COLORS, type StationData } from '../data/stations';
-import type { MetroDirection } from '../state/MetroState';
+import {
+  FULYA_STATION_INDEX,
+  M7_COLORS,
+  MAHMUTBEY_STATION_INDEX,
+  MECIDIYEKOY_STATION_INDEX,
+  YILDIZ_STATION_INDEX,
+  type StationData,
+} from '../data/stations';
+import type { MetroDirection, ServiceLine } from '../state/MetroState';
 import {
   DOOR_CENTERS_Z,
   STATION_PORTAL_Z,
@@ -543,9 +550,24 @@ export class StationBuilder {
       }),
     );
 
+    const isYildiz = station.index === YILDIZ_STATION_INDEX;
+    const isFulya = station.index === FULYA_STATION_INDEX;
+    const isMecidiyekoy = station.index === MECIDIYEKOY_STATION_INDEX;
+    const isMahmutbey = station.index === MAHMUTBEY_STATION_INDEX;
+
+    const peronlarSubtitle = isYildiz
+      ? 'Mecidiyeköy Yönü (Mekik)'
+      : isFulya
+        ? 'Yıldız - Mecidiyeköy (Mekik)'
+        : isMecidiyekoy
+          ? 'Mahmutbey · Fulya - Yıldız (Mekik)'
+          : isMahmutbey
+            ? 'Mecidiyeköy Yönü'
+            : 'Mecidiyeköy - Mahmutbey';
+
     const peronlarSign = this.signage.createWayfindingTexture({
       title: 'Peronlar',
-      subtitle: 'Yıldız - Mahmutbey',
+      subtitle: peronlarSubtitle,
       arrow: 'down',
       variant: 'metro',
     });
@@ -558,31 +580,56 @@ export class StationBuilder {
       }),
     );
 
-    const mahmutbeyDirSign = this.signage.createWayfindingTexture({
-      title: 'Mahmutbey Yönü',
-      subtitle: station.transferTextTr || 'Peron 1',
+    // Side A (-X track): Main Line westbound ("Mahmutbey Yönü") on 2..15, turnaround eastbound on 16, Shuttle to Mecidiyeköy on 0..1
+    const sideATitle =
+      isYildiz || isFulya || isMahmutbey ? 'Mecidiyeköy Yönü' : 'Mahmutbey Yönü';
+    const sideASubtitle = isMecidiyekoy
+      ? 'Peron 1 · Ana Hat · M2 / Metrobüs'
+      : isMahmutbey
+        ? 'Peron 1 · Son İstasyon · M3'
+        : isYildiz
+          ? 'Mekik İşletme · Fulya - Mecidiyeköy'
+          : isFulya
+            ? 'Mekik İşletme'
+            : station.transferTextTr || 'Peron 1';
+
+    const sideADirSign = this.signage.createWayfindingTexture({
+      title: sideATitle,
+      subtitle: sideASubtitle,
       arrow: 'left',
       variant: 'metro',
     });
-    textureDisposers.push(mahmutbeyDirSign.dispose);
+    textureDisposers.push(sideADirSign.dispose);
     const mahmutbeyDirSignMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: mahmutbeyDirSign.texture,
+        map: sideADirSign.texture,
         roughness: 0.35,
         metalness: 0.08,
       }),
     );
 
-    const yildizDirSign = this.signage.createWayfindingTexture({
-      title: 'Yıldız Yönü',
-      subtitle: station.transferTextTr || 'Peron 2',
+    // Side B (+X track): Shuttle ("Fulya - Yıldız Yönü (Aktarma)") at Mecidiyeköy, Main Line eastbound ("Mecidiyeköy Yönü") on 3..16, Shuttle to Yıldız on 1
+    const sideBTitle = isMecidiyekoy
+      ? 'Fulya - Yıldız Yönü (Aktarma)'
+      : isFulya || isYildiz
+        ? 'Yıldız Yönü'
+        : 'Mecidiyeköy Yönü';
+    const sideBSubtitle = isMecidiyekoy
+      ? 'Peron 2 · Mekik İşletme'
+      : isFulya || isYildiz
+        ? 'Mekik İşletme'
+        : station.transferTextTr || 'Peron 2';
+
+    const sideBDirSign = this.signage.createWayfindingTexture({
+      title: sideBTitle,
+      subtitle: sideBSubtitle,
       arrow: 'right',
       variant: 'metro',
     });
-    textureDisposers.push(yildizDirSign.dispose);
+    textureDisposers.push(sideBDirSign.dispose);
     const yildizDirSignMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: yildizDirSign.texture,
+        map: sideBDirSign.texture,
         roughness: 0.35,
         metalness: 0.08,
       }),
@@ -1541,6 +1588,8 @@ export class StationBuilder {
       inwardSign: number, // +1 for -X wall (faces +X into platform), -1 for +X wall (faces -X into platform)
       routeDir: MetroDirection,
       arrowSide: 'left' | 'right',
+      routeServiceLine: ServiceLine,
+      routeHeaderOverride?: string,
     ): void => {
       // Continuous upper brushed-aluminum PAKS fascia (y: 2.18..3.35)
       addBox(wallX, 2.76, 0, 0.18, 1.18, PLATFORM_LENGTH, aluminumMat);
@@ -1697,7 +1746,13 @@ export class StationBuilder {
       paksWalls.push(paksRuntime);
 
       // PSD Above-Door Route Diagrams (8 high-DPI boards per PAKS wall sharing 1 CanvasTexture)
-      const routeDiagram = this.signage.createRouteDiagramTexture(station.index, routeDir, arrowSide);
+      const routeDiagram = this.signage.createRouteDiagramTexture(
+        station.index,
+        routeDir,
+        arrowSide,
+        routeServiceLine,
+        routeHeaderOverride,
+      );
       textureDisposers.push(routeDiagram.dispose);
       const routeMat = trackMat(
         new THREE.MeshStandardMaterial({
@@ -1830,8 +1885,9 @@ export class StationBuilder {
       z: number,
       ceilingY: number,
       screenDir: MetroDirection,
+      destinationText: string,
     ): void => {
-      const handle = this.signage.createLiveLedScreen(screenDir);
+      const handle = this.signage.createLiveLedScreen(screenDir, destinationText);
       ledScreens.push({ handle, dir: screenDir });
       textureDisposers.push(handle.dispose);
 
@@ -1965,9 +2021,26 @@ export class StationBuilder {
       }
 
       // Full-height PAKS + Track Beds on BOTH sides
-      // Track 1 (-X): Mahmutbey Yönü | Track 2 (+X): Yıldız Yönü
-      buildPaksAndTrack('mahmutbey', -5.35, +1, 'MAHMUTBEY', 'left');
-      buildPaksAndTrack('yildiz', +5.35, -1, 'YILDIZ', 'left');
+      // Side A (-X): Main Line westbound ("Mahmutbey Yönü", turnaround eastbound at Mahmutbey)
+      // Side B (+X): Mecidiyeköy -> Yıldız Shuttle ("Fulya - Yıldız Yönü (Aktarma)"), stations 3..16 -> Main Line eastbound ("Mecidiyeköy Yönü")
+      buildPaksAndTrack(
+        'mahmutbey',
+        -5.35,
+        +1,
+        isMahmutbey ? 'YILDIZ' : 'MAHMUTBEY',
+        isMahmutbey ? 'right' : 'left',
+        'MAIN',
+        sideATitle,
+      );
+      buildPaksAndTrack(
+        'yildiz',
+        +5.35,
+        -1,
+        'YILDIZ',
+        'left',
+        isMecidiyekoy ? 'SHUTTLE' : 'MAIN',
+        sideBTitle,
+      );
 
       // Exposed dark ceiling plenum slab (y = 4.42m) SPLIT cleanly around stairwell opening so ZERO slab slices across stairs!
       const ceilHoleMinX = shaftMinX - 0.12;
@@ -2132,9 +2205,11 @@ export class StationBuilder {
       }
 
       // Live LED Departure Screens on both track sides
+      const sideALedDest = isMahmutbey ? 'Mecidiyeköy' : 'Mahmutbey';
+      const sideBLedDest = isMecidiyekoy ? 'Fulya - Yıldız' : 'Mecidiyeköy';
       for (const lz of [-18, 18]) {
-        addLiveLedScreen(-3.4, 2.86, lz, 3.74, 'MAHMUTBEY');
-        addLiveLedScreen(3.4, 2.86, lz, 3.74, 'YILDIZ');
+        addLiveLedScreen(-3.4, 2.86, lz, 3.74, 'MAHMUTBEY', sideALedDest);
+        addLiveLedScreen(3.4, 2.86, lz, 3.74, 'YILDIZ', sideBLedDest);
       }
 
       // Dome CCTV cameras
@@ -2185,7 +2260,16 @@ export class StationBuilder {
       // Full-height PAKS + Track Bed on -X side (matches refs/m7yildiz.jpg)
       const sideDir: MetroDirection = station.index === 0 ? 'MAHMUTBEY' : activeDirection;
       const arrowSide: 'left' | 'right' = sideDir === 'MAHMUTBEY' ? 'left' : 'right';
-      buildPaksAndTrack(sideDir === 'MAHMUTBEY' ? 'mahmutbey' : 'yildiz', -4.35, +1, sideDir, arrowSide);
+      const sideHeaderLabel = sideDir === 'MAHMUTBEY' ? 'Mecidiyeköy Yönü' : 'Yıldız Yönü';
+      buildPaksAndTrack(
+        sideDir === 'MAHMUTBEY' ? 'mahmutbey' : 'yildiz',
+        -4.35,
+        +1,
+        sideDir,
+        arrowSide,
+        'SHUTTLE',
+        sideHeaderLabel,
+      );
 
       // Curved light-gray PBR composite cladding wall panels on +X side (split cleanly around stairwell bay!)
       const bayMinZ = STAIR_TOP_Z - 0.15;
@@ -2337,8 +2421,9 @@ export class StationBuilder {
       }
 
       // Live LED Departure Screens, directional sign & glowing green "Çıkış" exit signs along vaulted promenade
+      const sideLedDest = sideDir === 'MAHMUTBEY' ? 'Mecidiyeköy' : 'Yıldız';
       for (const lz of [-20, 8, 28]) {
-        addLiveLedScreen(-2.9, 2.95, lz, 3.85, sideDir);
+        addLiveLedScreen(-2.9, 2.95, lz, 3.85, sideDir, sideLedDest);
       }
       for (const ez of [-12, 16]) {
         addGreenExitSign(-2.72, 3.48, ez, 3.85, 0);

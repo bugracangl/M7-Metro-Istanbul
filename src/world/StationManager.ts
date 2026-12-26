@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import type { InteractionSystem } from '../core/InteractionSystem';
 import type { PlayerController } from '../core/PlayerController';
-import { M7_STATIONS } from '../data/stations';
+import {
+  M7_STATIONS,
+  MAHMUTBEY_STATION_INDEX,
+  MECIDIYEKOY_STATION_INDEX,
+  YILDIZ_STATION_INDEX,
+} from '../data/stations';
 import type { MetroState } from '../state/MetroState';
 import { SignageGenerator } from './SignageGenerator';
 import { StationBuilder, type BuiltStation, type PaksSide } from './StationBuilder';
@@ -208,6 +213,29 @@ export class StationManager {
 
     const safeIndex = ((stationIndex % M7_STATIONS.length) + M7_STATIONS.length) % M7_STATIONS.length;
     this.metroState.currentStationIndex = safeIndex;
+
+    if (mode !== 'inTrain') {
+      if (safeIndex < MECIDIYEKOY_STATION_INDEX) {
+        this.metroState.serviceLine = 'SHUTTLE';
+        if (safeIndex === YILDIZ_STATION_INDEX) {
+          this.metroState.direction = 'MAHMUTBEY';
+        }
+      } else if (safeIndex > MECIDIYEKOY_STATION_INDEX) {
+        this.metroState.serviceLine = 'MAIN';
+        if (safeIndex === MAHMUTBEY_STATION_INDEX) {
+          this.metroState.direction = 'YILDIZ';
+        }
+      } else {
+        if (wasOnPlatform && prevFoot.x > 0.3) {
+          this.metroState.serviceLine = 'SHUTTLE';
+          this.metroState.direction = 'YILDIZ';
+        } else {
+          this.metroState.serviceLine = 'MAIN';
+          this.metroState.direction = 'MAHMUTBEY';
+        }
+      }
+    }
+
     const station = this.metroState.getCurrentStation();
 
     this.activeStation = this.builder.buildStation(

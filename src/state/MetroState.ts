@@ -1,6 +1,15 @@
-import { DEFAULT_STATION_INDEX, getStationByIndex, type StationData } from '../data/stations';
+import {
+  DEFAULT_STATION_INDEX,
+  MAHMUTBEY_STATION_INDEX,
+  MECIDIYEKOY_STATION_INDEX,
+  YILDIZ_STATION_INDEX,
+  getStationByIndex,
+  type StationData,
+} from '../data/stations';
 
+export type ServiceLine = 'MAIN' | 'SHUTTLE';
 export type MetroDirection = 'MAHMUTBEY' | 'YILDIZ';
+export type TrainDestination = 'MAHMUTBEY' | 'MECİDİYEKÖY' | 'YILDIZ';
 export type TrainPhase = 'APPROACHING' | 'DOCKED' | 'DEPARTING' | 'IN_TUNNEL';
 export type PlayerZone = 'CONCOURSE' | 'PLATFORM' | 'TRAIN';
 export type TimeScaleValue = 1 | 5 | 10;
@@ -9,8 +18,52 @@ type StateListener = (state: MetroState) => void;
 
 const TIME_SCALE_CYCLE: readonly TimeScaleValue[] = [1, 5, 10];
 
+export function getDefaultServiceLineForStation(stationIndex: number): ServiceLine {
+  return stationIndex < MECIDIYEKOY_STATION_INDEX ? 'SHUTTLE' : 'MAIN';
+}
+
+export function getServiceBounds(serviceLine: ServiceLine): readonly [number, number] {
+  return serviceLine === 'SHUTTLE'
+    ? [YILDIZ_STATION_INDEX, MECIDIYEKOY_STATION_INDEX]
+    : [MECIDIYEKOY_STATION_INDEX, MAHMUTBEY_STATION_INDEX];
+}
+
+export function getTrainDestination(
+  serviceLine: ServiceLine,
+  direction: MetroDirection,
+): TrainDestination {
+  if (serviceLine === 'MAIN') {
+    return direction === 'MAHMUTBEY' ? 'MAHMUTBEY' : 'MECİDİYEKÖY';
+  }
+  return direction === 'MAHMUTBEY' ? 'MECİDİYEKÖY' : 'YILDIZ';
+}
+
+export function getDestinationDisplayName(destination: TrainDestination): string {
+  switch (destination) {
+    case 'MAHMUTBEY':
+      return 'Mahmutbey';
+    case 'MECİDİYEKÖY':
+      return 'Mecidiyeköy';
+    case 'YILDIZ':
+      return 'Yıldız';
+  }
+}
+
+export function getDirectionDisplayLabel(
+  serviceLine: ServiceLine,
+  direction: MetroDirection,
+  stationIndex?: number,
+): string {
+  const dest = getTrainDestination(serviceLine, direction);
+  if (dest === 'YILDIZ' && stationIndex === MECIDIYEKOY_STATION_INDEX) {
+    return 'Fulya - Yıldız Yönü';
+  }
+  return `${getDestinationDisplayName(dest)} Yönü`;
+}
+
 export class MetroState {
   private _currentStationIndex: number = DEFAULT_STATION_INDEX;
+  private _serviceLine: ServiceLine = getDefaultServiceLineForStation(DEFAULT_STATION_INDEX);
   private _direction: MetroDirection = 'MAHMUTBEY';
   private _trainPhase: TrainPhase = 'DOCKED';
   private _playerZone: PlayerZone = 'PLATFORM';
@@ -26,6 +79,16 @@ export class MetroState {
     const clamped = Math.max(0, Math.min(16, Math.floor(value)));
     if (this._currentStationIndex === clamped) return;
     this._currentStationIndex = clamped;
+    this.notify();
+  }
+
+  get serviceLine(): ServiceLine {
+    return this._serviceLine;
+  }
+
+  set serviceLine(value: ServiceLine) {
+    if (this._serviceLine === value) return;
+    this._serviceLine = value;
     this.notify();
   }
 
@@ -71,6 +134,14 @@ export class MetroState {
 
   getCurrentStation(): StationData {
     return getStationByIndex(this._currentStationIndex);
+  }
+
+  getDestination(): TrainDestination {
+    return getTrainDestination(this._serviceLine, this._direction);
+  }
+
+  getDirectionLabel(): string {
+    return getDirectionDisplayLabel(this._serviceLine, this._direction, this._currentStationIndex);
   }
 
   cycleTimeScale(): TimeScaleValue {

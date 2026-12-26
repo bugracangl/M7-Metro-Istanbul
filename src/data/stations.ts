@@ -20,6 +20,11 @@ export const M7_COLORS = {
   TACTILE_YELLOW: '#E5B82E',
 } as const;
 
+export const YILDIZ_STATION_INDEX = 0;
+export const FULYA_STATION_INDEX = 1;
+export const MECIDIYEKOY_STATION_INDEX = 2;
+export const MAHMUTBEY_STATION_INDEX = 16;
+
 export const DEFAULT_STATION_INDEX = 10;
 
 export const M7_STATIONS: readonly StationData[] = [
