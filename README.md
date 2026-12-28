@@ -15,7 +15,7 @@ Three.js, TypeScript ve Vite ile geliştirilmiş, İstanbul M7 (Yıldız – Mah
 
 ## Öne Çıkan Özellikler
 
-- ** M7 İstanbul Metrosu (MECİDİYEKÖYDEN ÖNCE AÇILDI 🥳🥳) **
+- **M7 İstanbul Metrosu (MECİDİYEKÖYDEN ÖNCE AÇILDI 🥳🥳)**
 
 ## Kontroller
 
