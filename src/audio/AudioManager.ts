@@ -1,5 +1,4 @@
 import {
-  FULYA_STATION_INDEX,
   MAHMUTBEY_STATION_INDEX,
   MECIDIYEKOY_STATION_INDEX,
   YILDIZ_STATION_INDEX,
@@ -21,24 +20,11 @@ export interface ArrivalAnnouncementOptions {
 
 type AnnouncementPriority = 1 | 2; // 1 = APPROACHING, 2 = ARRIVAL (higher priority)
 
-const PAUSE = '__PAUSE__' as const;
-type PhraseToken = string | typeof PAUSE;
-
-interface AnnouncementSegment {
-  tokens: PhraseToken[];
-  stitched: boolean;
-}
-
 interface QueuedAnnouncement {
-  segments: AnnouncementSegment[];
+  files: string[];
   paLevel: number;
   priority: AnnouncementPriority;
   preDelayMs: number;
-}
-
-interface ScheduledVoiceEntry {
-  source: AudioBufferSourceNode;
-  startTime: number;
 }
 
 type AudioStateListener = (state: { volume: number; muted: boolean }) => void;
@@ -51,43 +37,6 @@ const CHIME_TO_VOICE_PAUSE_MS = 200;
 const BETWEEN_CLIPS_PAUSE_MS = 250;
 const INTERRUPT_RECOVERY_PAUSE_MS = 100;
 const CHIME_DURATION_MS = 1380;
-
-// Tight bilingual phrase stitching & silence trimming parameters
-const WORD_STITCH_GAP_SEC = 0.045;
-const SENTENCE_PAUSE_SEC = 0.22;
-const SILENCE_TRIM_THRESHOLD = 0.008;
-const SILENCE_TRIM_MARGIN_SEC = 0.015;
-const SILENCE_TRIM_FADE_SEC = 0.01;
-const SCHEDULE_LOOKAHEAD_SEC = 0.015;
-
-// Transfer station indices for modular English bilingual stitching
-const KAGITHANE_STATION_INDEX = 4;
-const ALIBEYKOY_STATION_INDEX = 6;
-const KARADENIZ_MAHALLESI_STATION_INDEX = 12;
-
-const PHRASE = {
-  EN_NEXT_STATION: 'phrases/en_next_station.mp3',
-  EN_FINAL_STOP: 'phrases/en_final_stop.mp3',
-  EN_TRANSFER_OPPOSITE: 'phrases/en_transfer_opposite.mp3',
-  EN_AND: 'phrases/en_and.mp3',
-  EN_DIRECTION: 'phrases/en_direction.mp3',
-  EN_CHANGE_HERE_FOR: 'phrases/en_change_here_for.mp3',
-  EN_METRO_LINE: 'phrases/en_metro_line.mp3',
-  EN_METRO_LINE_AND: 'phrases/en_metro_line_and.mp3',
-  EN_TRAM_LINE: 'phrases/en_tram_line.mp3',
-  EN_BUS_TERMINAL_TRAM_LINE: 'phrases/en_bus_terminal_tram_line.mp3',
-  EN_TAKE_BELONGINGS: 'phrases/en_take_belongings.mp3',
-  TR_ROUTE_M2: 'phrases/tr_route_m2.mp3',
-  TR_METROBUS: 'phrases/tr_metrobus.mp3',
-  TR_ROUTE_M11: 'phrases/tr_route_m11.mp3',
-  TR_ROUTE_T5: 'phrases/tr_route_t5.mp3',
-  TR_ROUTE_T4: 'phrases/tr_route_t4.mp3',
-  TR_ROUTE_M3: 'phrases/tr_route_m3.mp3',
-} as const;
-
-function stationNameClip(stationIndex: number): string {
-  return `${String(stationIndex).padStart(2, '0')}_name_tr.mp3`;
-}
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -113,7 +62,6 @@ export class AudioManager {
   private paused = true;
 
   private readonly bufferCache = new Map<string, Promise<AudioBuffer | null>>();
-  private readonly trimmedBufferCache = new Map<string, AudioBuffer>();
   private readonly listeners = new Set<AudioStateListener>();
 
   // Strict single-channel sequential announcement queue + generation cancellation token
@@ -122,7 +70,7 @@ export class AudioManager {
   private isAnnouncementPlaying = false;
   private activeAnnouncementPriority: AnnouncementPriority | 0 = 0;
 
-  private activeVoiceSources: ScheduledVoiceEntry[] = [];
+  private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceGain: GainNode | null = null;
   private activeVoiceResolve: (() => void) | null = null;
 
@@ -310,27 +258,19 @@ export class AudioManager {
     const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.65 : 0;
     if (paLevel <= 0) return;
 
-    let trFile: string;
+    let files: string[];
     if (station.index === MECIDIYEKOY_STATION_INDEX) {
-      trFile =
+      files =
         serviceLine === 'MAIN'
-          ? '02_approaching_from_main_tr.mp3'
-          : '02_approaching_from_shuttle_tr.mp3';
+          ? ['02_approaching_from_main_tr.mp3', '02_approaching_from_main_en.mp3']
+          : ['02_approaching_from_shuttle_tr.mp3', '02_approaching_from_shuttle_en.mp3'];
     } else {
       const idx = String(station.index).padStart(2, '0');
-      trFile = `${idx}_approaching_tr.mp3`;
+      files = [`${idx}_approaching_tr.mp3`, `${idx}_approaching_en.mp3`];
     }
 
-    const segments: AnnouncementSegment[] = [
-      { tokens: [trFile], stitched: false },
-      {
-        tokens: this.buildEnglishApproachingSequence(station.index, serviceLine),
-        stitched: true,
-      },
-    ];
-
-    // Transfer info is spoken as part of this single sequential approaching announcement — never parallel
-    this.enqueueAnnouncement(segments, paLevel, 1);
+    // Both Turkish and English clips use tr-TR-EmelNeural and play sequentially via the single-channel queue
+    this.enqueueAnnouncement(files, paLevel, 1);
   }
 
   public playArrivalAnnouncement(
@@ -342,133 +282,17 @@ export class AudioManager {
     const paLevel = zone === 'TRAIN' ? 1.0 : zone === 'PLATFORM' ? 0.85 : 0.25;
     if (paLevel <= 0) return;
 
-    let segments: AnnouncementSegment[];
+    let files: string[];
     if (options?.isTerminal && station.index === MAHMUTBEY_STATION_INDEX) {
-      segments = [
-        { tokens: ['terminal_mahmutbey_tr.mp3'], stitched: false },
-        {
-          tokens: [
-            stationNameClip(MAHMUTBEY_STATION_INDEX),
-            PAUSE,
-            PHRASE.EN_FINAL_STOP,
-            PAUSE,
-            PHRASE.EN_TAKE_BELONGINGS,
-          ],
-          stitched: true,
-        },
-      ];
+      files = ['terminal_mahmutbey_tr.mp3', 'terminal_mahmutbey_en.mp3'];
     } else if (options?.isTerminal && station.index === YILDIZ_STATION_INDEX) {
-      segments = [
-        { tokens: ['terminal_yildiz_tr.mp3'], stitched: false },
-        {
-          tokens: [
-            stationNameClip(YILDIZ_STATION_INDEX),
-            PAUSE,
-            PHRASE.EN_FINAL_STOP,
-            PAUSE,
-            PHRASE.EN_TAKE_BELONGINGS,
-          ],
-          stitched: true,
-        },
-      ];
+      files = ['terminal_yildiz_tr.mp3', 'terminal_yildiz_en.mp3'];
     } else {
       const idx = String(station.index).padStart(2, '0');
-      segments = [{ tokens: [`${idx}_arrival.mp3`], stitched: false }];
+      files = [`${idx}_arrival.mp3`];
     }
 
-    this.enqueueAnnouncement(segments, paLevel, 2);
-  }
-
-  private buildEnglishApproachingSequence(
-    stationIndex: number,
-    serviceLine: ServiceLine,
-  ): PhraseToken[] {
-    const nameTr = stationNameClip(stationIndex);
-
-    switch (stationIndex) {
-      case YILDIZ_STATION_INDEX:
-        return [PHRASE.EN_NEXT_STATION, nameTr, PAUSE, PHRASE.EN_FINAL_STOP];
-
-      case MECIDIYEKOY_STATION_INDEX:
-        if (serviceLine === 'MAIN') {
-          return [
-            PHRASE.EN_NEXT_STATION,
-            nameTr,
-            PAUSE,
-            PHRASE.EN_FINAL_STOP,
-            PAUSE,
-            PHRASE.EN_TRANSFER_OPPOSITE,
-            stationNameClip(FULYA_STATION_INDEX),
-            PHRASE.EN_AND,
-            stationNameClip(YILDIZ_STATION_INDEX),
-            PAUSE,
-            PHRASE.EN_CHANGE_HERE_FOR,
-            PHRASE.TR_ROUTE_M2,
-            PHRASE.EN_METRO_LINE_AND,
-            PHRASE.TR_METROBUS,
-          ];
-        }
-        return [
-          PHRASE.EN_NEXT_STATION,
-          nameTr,
-          PAUSE,
-          PHRASE.EN_FINAL_STOP,
-          PAUSE,
-          PHRASE.EN_TRANSFER_OPPOSITE,
-          stationNameClip(MAHMUTBEY_STATION_INDEX),
-          PHRASE.EN_DIRECTION,
-          PAUSE,
-          PHRASE.EN_CHANGE_HERE_FOR,
-          PHRASE.TR_ROUTE_M2,
-          PHRASE.EN_METRO_LINE_AND,
-          PHRASE.TR_METROBUS,
-        ];
-
-      case KAGITHANE_STATION_INDEX:
-        return [
-          PHRASE.EN_NEXT_STATION,
-          nameTr,
-          PAUSE,
-          PHRASE.EN_CHANGE_HERE_FOR,
-          PHRASE.TR_ROUTE_M11,
-          PHRASE.EN_METRO_LINE,
-        ];
-
-      case ALIBEYKOY_STATION_INDEX:
-        return [
-          PHRASE.EN_NEXT_STATION,
-          nameTr,
-          PAUSE,
-          PHRASE.EN_CHANGE_HERE_FOR,
-          PHRASE.TR_ROUTE_T5,
-          PHRASE.EN_BUS_TERMINAL_TRAM_LINE,
-        ];
-
-      case KARADENIZ_MAHALLESI_STATION_INDEX:
-        return [
-          PHRASE.EN_NEXT_STATION,
-          nameTr,
-          PAUSE,
-          PHRASE.EN_CHANGE_HERE_FOR,
-          PHRASE.TR_ROUTE_T4,
-          PHRASE.EN_TRAM_LINE,
-        ];
-
-      case MAHMUTBEY_STATION_INDEX:
-        return [
-          PHRASE.EN_NEXT_STATION,
-          nameTr,
-          PAUSE,
-          PHRASE.EN_FINAL_STOP,
-          PAUSE,
-          PHRASE.EN_CHANGE_HERE_FOR,
-          PHRASE.TR_ROUTE_M3,
-          PHRASE.EN_METRO_LINE,
-        ];
-
-      default:
-        return [PHRASE.EN_NEXT_STATION, nameTr];
-    }
+    this.enqueueAnnouncement(files, paLevel, 2);
   }
 
   public update(
@@ -579,7 +403,6 @@ export class AudioManager {
     window.removeEventListener('keydown', this.handleUserGesture, { capture: true });
     this.stopAnnouncements();
     this.bufferCache.clear();
-    this.trimmedBufferCache.clear();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
@@ -770,11 +593,11 @@ export class AudioManager {
   }
 
   private enqueueAnnouncement(
-    segments: AnnouncementSegment[],
+    files: string[],
     paLevel: number,
     priority: AnnouncementPriority,
   ): void {
-    if (!this.ctx || !this.paInputGain || segments.length === 0 || paLevel <= 0) return;
+    if (!this.ctx || !this.paInputGain || files.length === 0 || paLevel <= 0) return;
     this.ensureRunning();
 
     if (this.isAnnouncementPlaying) {
@@ -784,7 +607,7 @@ export class AudioManager {
         this.announcementQueue.length = 0;
         this.haltActiveAudio();
         this.announcementQueue.push({
-          segments,
+          files,
           paLevel,
           priority,
           preDelayMs: INTERRUPT_RECOVERY_PAUSE_MS,
@@ -796,7 +619,7 @@ export class AudioManager {
       // Lower-priority request while higher-priority plays: keep only latest queued item to play after completion
       this.announcementQueue = this.announcementQueue.filter((item) => item.priority > priority);
       this.announcementQueue.push({
-        segments,
+        files,
         paLevel,
         priority,
         preDelayMs: CHIME_TO_VOICE_PAUSE_MS,
@@ -806,7 +629,7 @@ export class AudioManager {
 
     const generation = ++this.announcementGeneration;
     this.announcementQueue.push({
-      segments,
+      files,
       paLevel,
       priority,
       preDelayMs: 0,
@@ -821,15 +644,8 @@ export class AudioManager {
         const item = this.announcementQueue.shift()!;
         this.activeAnnouncementPriority = item.priority;
 
-        // Pre-fetch and decode every unique clip needed across all segments while pre-delay + chime play
-        const filePromises = new Map<string, Promise<AudioBuffer | null>>();
-        for (const seg of item.segments) {
-          for (const token of seg.tokens) {
-            if (token !== PAUSE && !filePromises.has(token)) {
-              filePromises.set(token, this.loadAnnouncementBuffer(token));
-            }
-          }
-        }
+        // Pre-fetch and decode every clip while pre-delay + chime play
+        const filePromises = item.files.map((f) => this.loadAnnouncementBuffer(f));
 
         if (item.preDelayMs > 0) {
           await this.waitCancellable(item.preDelayMs, generation);
@@ -844,44 +660,21 @@ export class AudioManager {
         await this.waitCancellable(CHIME_TO_VOICE_PAUSE_MS, generation);
         if (generation !== this.announcementGeneration) return;
 
-        // 3. Play each segment strictly sequentially (250ms pause between TR -> stitched EN)
-        let playedAnySegment = false;
-        for (const seg of item.segments) {
-          const decodedMap = new Map<string, AudioBuffer | null>();
-          for (const token of seg.tokens) {
-            if (token === PAUSE || decodedMap.has(token)) continue;
-            const buffer = await (filePromises.get(token) ?? this.loadAnnouncementBuffer(token));
-            if (generation !== this.announcementGeneration) return;
-            decodedMap.set(token, buffer);
-          }
+        // 3. Play each clip strictly sequentially (250ms pause between TR -> EN)
+        let playedAnyClip = false;
+        for (let i = 0; i < filePromises.length; i++) {
+          const buffer = await filePromises[i];
+          if (generation !== this.announcementGeneration) return;
+          if (!buffer || !this.ctx || !this.paInputGain) continue;
 
-          if (!this.ctx || !this.paInputGain) continue;
-          const hasPlayableBuffer = seg.tokens.some(
-            (token) => token !== PAUSE && decodedMap.get(token) != null,
-          );
-          if (!hasPlayableBuffer) continue;
-
-          if (playedAnySegment) {
+          if (playedAnyClip) {
             await this.waitCancellable(BETWEEN_CLIPS_PAUSE_MS, generation);
             if (generation !== this.announcementGeneration) return;
           }
 
-          if (seg.stitched) {
-            await this.playStitchedSequenceThroughPa(
-              seg.tokens,
-              decodedMap,
-              item.paLevel,
-              generation,
-            );
-          } else {
-            const firstFile = seg.tokens.find((token): token is string => token !== PAUSE);
-            const buffer = firstFile ? decodedMap.get(firstFile) : null;
-            if (buffer) {
-              await this.playClipThroughPa(buffer, item.paLevel, generation);
-            }
-          }
+          await this.playClipThroughPa(buffer, item.paLevel, generation);
           if (generation !== this.announcementGeneration) return;
-          playedAnySegment = true;
+          playedAnyClip = true;
         }
       }
     } finally {
@@ -939,17 +732,17 @@ export class AudioManager {
       }
     }
 
-    // 3. Immediately silence & stop all active/scheduled MP3 voice sources and resolve Promise
-    if (this.activeVoiceSources.length > 0 || this.activeVoiceGain || this.activeVoiceResolve) {
-      const entries = this.activeVoiceSources;
+    // 3. Immediately silence & stop any active MP3 voice source and resolve Promise
+    if (this.activeVoiceSource || this.activeVoiceGain || this.activeVoiceResolve) {
+      const source = this.activeVoiceSource;
       const gain = this.activeVoiceGain;
       const resolve = this.activeVoiceResolve;
-      this.activeVoiceSources = [];
+      this.activeVoiceSource = null;
       this.activeVoiceGain = null;
       this.activeVoiceResolve = null;
 
-      for (const entry of entries) {
-        entry.source.onended = null;
+      if (source) {
+        source.onended = null;
       }
 
       if (this.ctx && gain) {
@@ -960,15 +753,9 @@ export class AudioManager {
         } catch {
           // Ignore
         }
-        for (const entry of entries) {
+        if (source) {
           try {
-            if (entry.startTime > now + 0.005) {
-              // Abort future-scheduled stitched clips immediately before they begin
-              entry.source.stop(0);
-              entry.source.disconnect();
-            } else {
-              entry.source.stop(now + 0.04);
-            }
+            source.stop(now + 0.04);
           } catch {
             // Ignore already-stopped source
           }
@@ -980,13 +767,11 @@ export class AudioManager {
             // Ignore
           }
         }, 60);
-      } else {
-        for (const entry of entries) {
-          try {
-            entry.source.stop();
-          } catch {
-            // Ignore
-          }
+      } else if (source) {
+        try {
+          source.stop();
+        } catch {
+          // Ignore
         }
       }
       resolve?.();
@@ -1057,74 +842,6 @@ export class AudioManager {
     }
   }
 
-  /**
-   * Trims leading and trailing silence below `threshold` while retaining a 15ms safety margin
-   * and applying a 10ms micro fade-in/fade-out at both boundaries for click-free phrase stitching.
-   */
-  public trimSilence(buffer: AudioBuffer, threshold = SILENCE_TRIM_THRESHOLD): AudioBuffer {
-    if (!this.ctx || buffer.length === 0) return buffer;
-
-    const numChannels = buffer.numberOfChannels;
-    const length = buffer.length;
-    let firstActive = length;
-    let lastActive = -1;
-
-    for (let ch = 0; ch < numChannels; ch++) {
-      const data = buffer.getChannelData(ch);
-      let chFirst = 0;
-      while (chFirst < firstActive && Math.abs(data[chFirst]) < threshold) {
-        chFirst++;
-      }
-      if (chFirst < firstActive) {
-        firstActive = chFirst;
-      }
-
-      let chLast = length - 1;
-      while (chLast > lastActive && Math.abs(data[chLast]) < threshold) {
-        chLast--;
-      }
-      if (chLast > lastActive) {
-        lastActive = chLast;
-      }
-    }
-
-    if (lastActive < firstActive) return buffer;
-
-    const marginSamples = Math.round(buffer.sampleRate * SILENCE_TRIM_MARGIN_SEC);
-    const startSample = Math.max(0, firstActive - marginSamples);
-    const endSample = Math.min(length, lastActive + 1 + marginSamples);
-    const trimmedLength = endSample - startSample;
-    if (trimmedLength <= 0) return buffer;
-
-    const trimmed = this.ctx.createBuffer(numChannels, trimmedLength, buffer.sampleRate);
-    const fadeSamples = Math.min(
-      Math.round(buffer.sampleRate * SILENCE_TRIM_FADE_SEC),
-      Math.floor(trimmedLength / 2),
-    );
-
-    for (let ch = 0; ch < numChannels; ch++) {
-      const src = buffer.getChannelData(ch);
-      const dst = trimmed.getChannelData(ch);
-      dst.set(src.subarray(startSample, endSample));
-
-      for (let i = 0; i < fadeSamples; i++) {
-        const ramp = i / fadeSamples;
-        dst[i] *= ramp;
-        dst[trimmedLength - 1 - i] *= ramp;
-      }
-    }
-
-    return trimmed;
-  }
-
-  private getTrimmedBuffer(filename: string, raw: AudioBuffer): AudioBuffer {
-    const cached = this.trimmedBufferCache.get(filename);
-    if (cached) return cached;
-    const trimmed = this.trimSilence(raw, SILENCE_TRIM_THRESHOLD);
-    this.trimmedBufferCache.set(filename, trimmed);
-    return trimmed;
-  }
-
   private playClipThroughPa(
     buffer: AudioBuffer,
     paLevel: number,
@@ -1137,7 +854,7 @@ export class AudioManager {
       }
 
       // Guarantee no concurrent voice or chime source exists before starting this clip
-      if (this.activeVoiceSources.length > 0 || this.activeChimeOscs.length > 0) {
+      if (this.activeVoiceSource || this.activeChimeOscs.length > 0) {
         this.haltActiveAudio();
         if (generation !== this.announcementGeneration || !this.ctx || !this.paInputGain) {
           resolve();
@@ -1155,14 +872,13 @@ export class AudioManager {
       source.connect(gain);
       gain.connect(this.paInputGain);
 
-      const startTime = this.ctx.currentTime;
-      this.activeVoiceSources = [{ source, startTime }];
+      this.activeVoiceSource = source;
       this.activeVoiceGain = gain;
       this.activeVoiceResolve = resolve;
 
       source.onended = () => {
         if (this.activeVoiceGain === gain) {
-          this.activeVoiceSources = [];
+          this.activeVoiceSource = null;
           this.activeVoiceGain = null;
           this.activeVoiceResolve = null;
         }
@@ -1178,126 +894,12 @@ export class AudioManager {
         source.start();
       } catch {
         if (this.activeVoiceGain === gain) {
-          this.activeVoiceSources = [];
+          this.activeVoiceSource = null;
           this.activeVoiceGain = null;
           this.activeVoiceResolve = null;
         }
         try {
           gain.disconnect();
-        } catch {
-          // Ignore
-        }
-        resolve();
-      }
-    });
-  }
-
-  private playStitchedSequenceThroughPa(
-    tokens: PhraseToken[],
-    decodedMap: Map<string, AudioBuffer | null>,
-    paLevel: number,
-    generation: number,
-  ): Promise<void> {
-    return new Promise((resolve) => {
-      if (!this.ctx || !this.paInputGain || generation !== this.announcementGeneration) {
-        resolve();
-        return;
-      }
-
-      // Guarantee strict single-channel exclusivity before scheduling stitched sequence
-      if (this.activeVoiceSources.length > 0 || this.activeChimeOscs.length > 0) {
-        this.haltActiveAudio();
-        if (generation !== this.announcementGeneration || !this.ctx || !this.paInputGain) {
-          resolve();
-          return;
-        }
-      }
-
-      const plan: Array<{ buffer: AudioBuffer; offsetSec: number }> = [];
-      let offsetSec = 0;
-      let pendingGapSec = 0;
-
-      for (const token of tokens) {
-        if (token === PAUSE) {
-          if (plan.length > 0) {
-            pendingGapSec = Math.max(pendingGapSec, SENTENCE_PAUSE_SEC);
-          }
-          continue;
-        }
-
-        const raw = decodedMap.get(token);
-        if (!raw) continue;
-        const trimmed = this.getTrimmedBuffer(token, raw);
-
-        if (plan.length > 0) {
-          offsetSec += pendingGapSec > 0 ? pendingGapSec : WORD_STITCH_GAP_SEC;
-        }
-        plan.push({ buffer: trimmed, offsetSec });
-        offsetSec += trimmed.duration;
-        pendingGapSec = 0;
-      }
-
-      if (plan.length === 0) {
-        resolve();
-        return;
-      }
-
-      this.ensureRunning();
-      const ctx = this.ctx;
-      const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
-
-      const seqGain = ctx.createGain();
-      seqGain.gain.value = 1.15 * paLevel;
-      seqGain.connect(this.paInputGain);
-
-      const scheduled: ScheduledVoiceEntry[] = [];
-      for (const step of plan) {
-        const source = ctx.createBufferSource();
-        source.buffer = step.buffer;
-        source.connect(seqGain);
-        scheduled.push({ source, startTime: baseTime + step.offsetSec });
-      }
-
-      this.activeVoiceSources = scheduled;
-      this.activeVoiceGain = seqGain;
-      this.activeVoiceResolve = resolve;
-
-      const lastSource = scheduled[scheduled.length - 1].source;
-      lastSource.onended = () => {
-        if (this.activeVoiceGain === seqGain) {
-          this.activeVoiceSources = [];
-          this.activeVoiceGain = null;
-          this.activeVoiceResolve = null;
-        }
-        try {
-          seqGain.disconnect();
-        } catch {
-          // Ignore
-        }
-        resolve();
-      };
-
-      let startedCount = 0;
-      try {
-        for (const entry of scheduled) {
-          entry.source.start(entry.startTime);
-          startedCount++;
-        }
-      } catch {
-        for (let i = 0; i < startedCount; i++) {
-          try {
-            scheduled[i].source.stop(0);
-          } catch {
-            // Ignore
-          }
-        }
-        if (this.activeVoiceGain === seqGain) {
-          this.activeVoiceSources = [];
-          this.activeVoiceGain = null;
-          this.activeVoiceResolve = null;
-        }
-        try {
-          seqGain.disconnect();
         } catch {
           // Ignore
         }

@@ -18,6 +18,7 @@ export interface WayfindingSignOptions {
   arrow?: 'left' | 'right' | 'down' | 'up';
   variant?: 'metro' | 'exit';
   showLogo?: boolean;
+  transferBadges?: string[];
 }
 
 export interface LiveLedOverride {
@@ -62,7 +63,7 @@ export interface PbrTextureSet {
 
 const TRANSFER_BADGE_COLORS: Record<string, string> = {
   M2: '#009B4C',
-  Metrobüs: '#C9961A',
+  Metrobüs: '#1F3A8A',
   M11: '#7B2CBF',
   T5: '#7A5C8F',
   T4: '#D4622A',
@@ -81,24 +82,61 @@ export class SignageGenerator {
   private readonly maxAnisotropy: number;
   private logoImage: HTMLImageElement | null = null;
   private logoLoaded = false;
+  private metrobusImage: HTMLImageElement | null = null;
+  private metrobusLoaded = false;
   private readonly logoRedrawCallbacks = new Set<() => void>();
 
   constructor(maxAnisotropy = 8) {
     this.maxAnisotropy = Math.min(Math.max(1, maxAnisotropy), 8);
-    this.preloadLogo();
+    this.preloadLogos();
   }
 
-  private preloadLogo(): void {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      this.logoImage = img;
+  private triggerLogoRedraws(): void {
+    for (const redraw of this.logoRedrawCallbacks) {
+      redraw();
+    }
+  }
+
+  private preloadLogos(): void {
+    const m7Img = new Image();
+    m7Img.crossOrigin = 'anonymous';
+    m7Img.onload = () => {
+      this.logoImage = m7Img;
       this.logoLoaded = true;
-      for (const redraw of this.logoRedrawCallbacks) {
-        redraw();
-      }
+      this.triggerLogoRedraws();
     };
-    img.src = `${import.meta.env.BASE_URL}assets/images/m7logo.png`;
+    m7Img.src = `${import.meta.env.BASE_URL}assets/images/m7logo.png`;
+
+    const metrobusImg = new Image();
+    metrobusImg.crossOrigin = 'anonymous';
+    metrobusImg.onload = () => {
+      this.metrobusImage = metrobusImg;
+      this.metrobusLoaded = true;
+      this.triggerLogoRedraws();
+    };
+    metrobusImg.src = `${import.meta.env.BASE_URL}assets/logos/metrobus.webp`;
+  }
+
+  private drawRoundedRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ): void {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.arcTo(x + w, y, x + w, y + radius, radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+    ctx.lineTo(x + radius, y + h);
+    ctx.arcTo(x, y + h, x, y + h - radius, radius);
+    ctx.lineTo(x, y + radius);
+    ctx.arcTo(x, y, x + radius, y, radius);
+    ctx.closePath();
   }
 
   private drawM7Logo(
@@ -124,6 +162,92 @@ export class SignageGenerator {
       ctx.textBaseline = 'middle';
       ctx.fillText('M7', cx, cy + radius * 0.05);
     }
+    ctx.restore();
+  }
+
+  private drawMetrobusLogo(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    size: number,
+    dimmed = false,
+    withBorder = false,
+  ): void {
+    const half = size / 2;
+    const x = cx - half;
+    const y = cy - half;
+    const corner = Math.max(4, size * 0.16);
+
+    ctx.save();
+    if (dimmed) {
+      ctx.globalAlpha = 0.45;
+    }
+
+    this.drawRoundedRectPath(ctx, x, y, size, size, corner);
+    ctx.save();
+    ctx.clip();
+
+    if (this.metrobusLoaded && this.metrobusImage) {
+      ctx.drawImage(this.metrobusImage, x, y, size, size);
+    } else {
+      // Fallback graphic while WebP preloads (never renders placeholder "MB" text)
+      ctx.fillStyle = '#1498D5';
+      ctx.fillRect(x, y, size, size * 0.42);
+      ctx.fillStyle = '#203276';
+      ctx.fillRect(x, y + size * 0.42, size, size * 0.58);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(2, size * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.25, y + size * 0.34);
+      ctx.lineTo(x + size * 0.58, y + size * 0.68);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (withBorder) {
+      this.drawRoundedRectPath(ctx, x, y, size, size, corner);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = Math.max(1.5, size * 0.045);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawTransferBadge(
+    ctx: CanvasRenderingContext2D,
+    code: string,
+    cx: number,
+    cy: number,
+    size: number,
+    dimmed = false,
+    onDarkBg = false,
+  ): void {
+    if (code === 'Metrobüs') {
+      this.drawMetrobusLogo(ctx, cx, cy, size, dimmed, onDarkBg);
+      return;
+    }
+
+    const r = size / 2;
+    const badgeColor = dimmed ? '#A5ABB4' : (TRANSFER_BADGE_COLORS[code] ?? '#4A6FA5');
+
+    ctx.save();
+    ctx.fillStyle = badgeColor;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (onDarkBg) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = Math.max(1.5, size * 0.045);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    const fontScale = code.length >= 3 ? 0.37 : 0.43;
+    ctx.font = `800 ${Math.round(size * fontScale)}px "Segoe UI", Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(code, cx, cy + 1);
     ctx.restore();
   }
 
@@ -284,14 +408,36 @@ export class SignageGenerator {
         }
       }
 
+      // Transfer badges (including official Metrobüs logo) aligned neatly on the right side
+      const badges = options.transferBadges ?? [];
+      let rightLimit = options.arrow === 'right' ? w - 155 : w - 42;
+      if (badges.length > 0) {
+        const badgeSize = 86;
+        const badgeGap = 16;
+        const blockRight = options.arrow === 'right' ? w - 158 : w - 42;
+        const blockW = badges.length * badgeSize + (badges.length - 1) * badgeGap;
+        const startBx = blockRight - blockW + badgeSize / 2;
+        for (let b = 0; b < badges.length; b++) {
+          this.drawTransferBadge(
+            ctx,
+            badges[b],
+            startBx + b * (badgeSize + badgeGap),
+            h / 2,
+            badgeSize,
+            false,
+            !isExit,
+          );
+        }
+        rightLimit = blockRight - blockW - 24;
+      }
+
       // Main Turkish label
-      const rightLimit = options.arrow === 'right' ? w - 155 : w - 42;
-      const maxTextW = Math.max(200, rightLimit - cursorX);
-      let titleSize = options.subtitle ? 64 : 76;
+      const maxTextW = Math.max(180, rightLimit - cursorX);
+      let titleSize = options.subtitle ? 62 : 74;
       ctx.font = `700 ${titleSize}px "Segoe UI", Arial, sans-serif`;
       const measured = ctx.measureText(options.title).width;
       if (measured > maxTextW) {
-        titleSize = Math.max(36, Math.floor((titleSize * maxTextW) / measured));
+        titleSize = Math.max(34, Math.floor((titleSize * maxTextW) / measured));
         ctx.font = `700 ${titleSize}px "Segoe UI", Arial, sans-serif`;
       }
 
@@ -452,276 +598,264 @@ export class SignageGenerator {
     canvas.width = 2048;
     canvas.height = 854;
     const ctx = canvas.getContext('2d')!;
+    const texture = this.configureTexture(canvas);
 
-    const w = canvas.width;
-    const h = canvas.height;
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
 
-    // Clean white board
-    ctx.fillStyle = '#F7F8FA';
-    ctx.fillRect(0, 0, w, h);
+      // Clean white board
+      ctx.fillStyle = '#F7F8FA';
+      ctx.fillRect(0, 0, w, h);
 
-    // Top pink band (matches refs/Veysel_Karani_Station_M7_Metro_Line_Route.jpg)
-    ctx.fillStyle = M7_COLORS.LINE_PINK;
-    ctx.fillRect(0, 14, w, 58);
+      // Top pink band (matches refs/Veysel_Karani_Station_M7_Metro_Line_Route.jpg)
+      ctx.fillStyle = M7_COLORS.LINE_PINK;
+      ctx.fillRect(0, 14, w, 58);
 
-    // Header row: Navy circle with arrow + direction text
-    const headerCenterY = 148;
-    const arrowText = arrowSide === 'left' ? '←' : '→';
-    const headerLabel =
-      headerLabelOverride ??
-      getDirectionDisplayLabel(serviceLine, direction, currentStationIndex);
+      // Header row: Navy circle with arrow + direction text
+      const headerCenterY = 148;
+      const arrowText = arrowSide === 'left' ? '←' : '→';
+      const headerLabel =
+        headerLabelOverride ??
+        getDirectionDisplayLabel(serviceLine, direction, currentStationIndex);
 
-    ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-    ctx.beginPath();
-    ctx.arc(140, headerCenterY, 46, 0, Math.PI * 2);
-    ctx.fill();
+      ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+      ctx.beginPath();
+      ctx.arc(140, headerCenterY, 46, 0, Math.PI * 2);
+      ctx.fill();
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 56px "Segoe UI", Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(arrowText, 140, headerCenterY + 3);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 56px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(arrowText, 140, headerCenterY + 3);
 
-    const maxHeaderW = w - 260;
-    let headerSize = 84;
-    ctx.font = `700 ${headerSize}px "Segoe UI", Arial, sans-serif`;
-    const measuredHeader = ctx.measureText(headerLabel).width;
-    if (measuredHeader > maxHeaderW) {
-      headerSize = Math.max(52, Math.floor((headerSize * maxHeaderW) / measuredHeader));
+      const maxHeaderW = w - 260;
+      let headerSize = 84;
       ctx.font = `700 ${headerSize}px "Segoe UI", Arial, sans-serif`;
-    }
-    ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(headerLabel, 214, headerCenterY + 4);
-
-    // Thin divider rule under header
-    ctx.fillStyle = '#2B3856';
-    ctx.fillRect(0, 224, w, 3);
-
-    // Build ordered list of all 17 stations so destination is ALWAYS at the arrowSide
-    const orderedStations = [...M7_STATIONS];
-    const destinationIsHighIndex = direction === 'MAHMUTBEY'; // Mahmutbey = 16, Yıldız = 0
-    const highIndexOnLeft =
-      (destinationIsHighIndex && arrowSide === 'left') ||
-      (!destinationIsHighIndex && arrowSide === 'right');
-
-    if (highIndexOnLeft) {
-      orderedStations.reverse();
-    }
-
-    const [serviceMin, serviceMax] = getServiceBounds(serviceLine);
-    const isInActiveService = (stationIdx: number): boolean =>
-      stationIdx >= serviceMin && stationIdx <= serviceMax;
-
-    const lineY = 548;
-    const startX = 112;
-    const endX = w - 112;
-    const stepX = (endX - startX) / (orderedStations.length - 1);
-
-    const isStationPassed = (stationIdx: number): boolean => {
-      if (direction === 'MAHMUTBEY') {
-        return stationIdx < currentStationIndex;
+      const measuredHeader = ctx.measureText(headerLabel).width;
+      if (measuredHeader > maxHeaderW) {
+        headerSize = Math.max(52, Math.floor((headerSize * maxHeaderW) / measuredHeader));
+        ctx.font = `700 ${headerSize}px "Segoe UI", Arial, sans-serif`;
       }
-      return stationIdx > currentStationIndex;
-    };
-
-    // Draw line segments between consecutive stations (all 17 stations visible; connecting branch dashed)
-    ctx.lineCap = 'butt';
-    ctx.lineWidth = 18;
-    for (let i = 0; i < orderedStations.length - 1; i++) {
-      const a = orderedStations[i];
-      const b = orderedStations[i + 1];
-      const x1 = startX + i * stepX;
-      const x2 = startX + (i + 1) * stepX;
-
-      const segmentInService = isInActiveService(a.index) && isInActiveService(b.index);
-      const segmentPassed = isStationPassed(a.index) || isStationPassed(b.index);
-
-      if (!segmentInService) {
-        ctx.save();
-        ctx.setLineDash([18, 12]);
-        ctx.strokeStyle = '#C892AB';
-        ctx.beginPath();
-        ctx.moveTo(x1, lineY);
-        ctx.lineTo(x2, lineY);
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        ctx.strokeStyle = segmentPassed ? '#A5ABB4' : M7_COLORS.LINE_PINK;
-        ctx.beginPath();
-        ctx.moveTo(x1, lineY);
-        ctx.lineTo(x2, lineY);
-        ctx.stroke();
-      }
-    }
-
-    // Draw station ticks, nodes, angled names, transfer badges, and Mecidiyeköy "Mekik Aktarma" badge
-    for (let i = 0; i < orderedStations.length; i++) {
-      const st = orderedStations[i];
-      const x = startX + i * stepX;
-      const isCurrent = st.index === currentStationIndex;
-      const inService = isInActiveService(st.index);
-      const passed = inService && isStationPassed(st.index);
-      const hasTransfers = st.transfers.length > 0;
-
-      // Vertical tick or transfer stem
-      if (isCurrent) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(x, lineY, 24, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#157F4E';
-        ctx.beginPath();
-        ctx.arc(x, lineY, 19, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (hasTransfers) {
-        // Stem down to transfer badge(s)
-        ctx.strokeStyle = passed ? '#9AA0A8' : M7_COLORS.SIGNAGE_NAVY;
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.moveTo(x, lineY + 12);
-        ctx.lineTo(x, lineY + 62);
-        ctx.stroke();
-
-        // White hollow transfer ring
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(x, lineY, 16, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.lineWidth = 6;
-        ctx.strokeStyle = passed ? '#9AA0A8' : M7_COLORS.SIGNAGE_NAVY;
-        ctx.stroke();
-      } else {
-        // Upward station tick
-        ctx.strokeStyle = !inService
-          ? '#C892AB'
-          : passed
-            ? '#A5ABB4'
-            : M7_COLORS.LINE_PINK;
-        ctx.lineWidth = 10;
-        ctx.beginPath();
-        ctx.moveTo(x, lineY);
-        ctx.lineTo(x, lineY - 24);
-        ctx.stroke();
-      }
-
-      // Draw transfer badges below stem (even if current station has transfers)
-      if (hasTransfers) {
-        if (isCurrent) {
-          ctx.strokeStyle = '#157F4E';
-          ctx.lineWidth = 6;
-          ctx.beginPath();
-          ctx.moveTo(x, lineY + 20);
-          ctx.lineTo(x, lineY + 62);
-          ctx.stroke();
-        }
-        const badgeCount = st.transfers.length;
-        const badgeSpacing = 44;
-        const firstBadgeX = x - ((badgeCount - 1) * badgeSpacing) / 2;
-
-        for (let t = 0; t < badgeCount; t++) {
-          const code = st.transfers[t];
-          const bx = firstBadgeX + t * badgeSpacing;
-          const by = lineY + 86;
-          const badgeColor = passed ? '#A5ABB4' : (TRANSFER_BADGE_COLORS[code] ?? '#4A6FA5');
-
-          ctx.fillStyle = badgeColor;
-          ctx.beginPath();
-          ctx.arc(bx, by, 21, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          const shortCode = code === 'Metrobüs' ? 'MB' : code;
-          ctx.fillText(shortCode, bx, by + 1);
-        }
-      }
-
-      // Clear "Mekik Aktarma" badge at Mecidiyeköy (index 2)
-      if (st.index === MECIDIYEKOY_STATION_INDEX) {
-        const pillW = 220;
-        const pillH = 44;
-        const pillR = 22;
-        const pillX = Math.max(24, Math.min(w - pillW - 24, x - pillW / 2));
-        const pillY = lineY + 126;
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(pillX + pillR, pillY);
-        ctx.lineTo(pillX + pillW - pillR, pillY);
-        ctx.arcTo(pillX + pillW, pillY, pillX + pillW, pillY + pillR, pillR);
-        ctx.lineTo(pillX + pillW, pillY + pillH - pillR);
-        ctx.arcTo(pillX + pillW, pillY + pillH, pillX + pillW - pillR, pillY + pillH, pillR);
-        ctx.lineTo(pillX + pillR, pillY + pillH);
-        ctx.arcTo(pillX, pillY + pillH, pillX, pillY + pillH - pillR, pillR);
-        ctx.lineTo(pillX, pillY + pillR);
-        ctx.arcTo(pillX, pillY, pillX + pillR, pillY, pillR);
-        ctx.closePath();
-
-        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-        ctx.fill();
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
-        ctx.stroke();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('Mekik Aktarma', pillX + pillW / 2, pillY + pillH / 2 + 1);
-        ctx.restore();
-      }
-
-      // Angled station name above the line
-      ctx.save();
-      ctx.translate(x - 4, lineY - 36);
-      ctx.rotate((-42 * Math.PI) / 180);
-
+      ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = isCurrent
-        ? '#146C43'
-        : passed
-          ? '#969CA6'
-          : inService
-            ? M7_COLORS.SIGNAGE_NAVY
-            : '#4D5A78';
-      ctx.font = `${isCurrent ? 800 : 700} 30px "Segoe UI", Arial, sans-serif`;
+      ctx.fillText(headerLabel, 214, headerCenterY + 4);
 
-      const wrapped = MULTI_LINE_STATION_LABELS[st.name];
-      if (wrapped) {
-        ctx.fillText(wrapped[0], 0, -16);
-        ctx.fillText(wrapped[1], 0, 16);
-      } else {
-        ctx.fillText(st.name, 0, 0);
+      // Thin divider rule under header
+      ctx.fillStyle = '#2B3856';
+      ctx.fillRect(0, 224, w, 3);
+
+      // Build ordered list of all 17 stations so destination is ALWAYS at the arrowSide
+      const orderedStations = [...M7_STATIONS];
+      const destinationIsHighIndex = direction === 'MAHMUTBEY'; // Mahmutbey = 16, Yıldız = 0
+      const highIndexOnLeft =
+        (destinationIsHighIndex && arrowSide === 'left') ||
+        (!destinationIsHighIndex && arrowSide === 'right');
+
+      if (highIndexOnLeft) {
+        orderedStations.reverse();
       }
-      ctx.restore();
-    }
 
-    // Bottom Warning Red bar
-    const barY = h - 106;
-    const barH = 92;
-    ctx.fillStyle = M7_COLORS.WARNING_RED;
-    ctx.fillRect(0, barY, w, barH);
+      const [serviceMin, serviceMax] = getServiceBounds(serviceLine);
+      const isInActiveService = (stationIdx: number): boolean =>
+        stationIdx >= serviceMin && stationIdx <= serviceMax;
 
-    // Left and right "Do not lean" circular safety pictograms
-    this.drawNoLeaningIcon(ctx, 270, barY + barH / 2, 34);
-    this.drawNoLeaningIcon(ctx, w - 270, barY + barH / 2, 34);
+      const lineY = 548;
+      const startX = 112;
+      const endX = w - 112;
+      const stepX = (endX - startX) / (orderedStations.length - 1);
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 50px "Segoe UI", Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Cam Bariyerlere Yaslanmak Tehlikeli ve Yasaktır!', w / 2, barY + barH / 2 + 2);
+      const isStationPassed = (stationIdx: number): boolean => {
+        if (direction === 'MAHMUTBEY') {
+          return stationIdx < currentStationIndex;
+        }
+        return stationIdx > currentStationIndex;
+      };
 
-    const texture = this.configureTexture(canvas);
+      // Draw line segments between consecutive stations (all 17 stations visible; connecting branch dashed)
+      ctx.lineCap = 'butt';
+      ctx.lineWidth = 18;
+      for (let i = 0; i < orderedStations.length - 1; i++) {
+        const a = orderedStations[i];
+        const b = orderedStations[i + 1];
+        const x1 = startX + i * stepX;
+        const x2 = startX + (i + 1) * stepX;
+
+        const segmentInService = isInActiveService(a.index) && isInActiveService(b.index);
+        const segmentPassed = isStationPassed(a.index) || isStationPassed(b.index);
+
+        if (!segmentInService) {
+          ctx.save();
+          ctx.setLineDash([18, 12]);
+          ctx.strokeStyle = '#C892AB';
+          ctx.beginPath();
+          ctx.moveTo(x1, lineY);
+          ctx.lineTo(x2, lineY);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          ctx.strokeStyle = segmentPassed ? '#A5ABB4' : M7_COLORS.LINE_PINK;
+          ctx.beginPath();
+          ctx.moveTo(x1, lineY);
+          ctx.lineTo(x2, lineY);
+          ctx.stroke();
+        }
+      }
+
+      // Draw station ticks, nodes, angled names, transfer badges, and Mecidiyeköy "Mekik Aktarma" badge
+      for (let i = 0; i < orderedStations.length; i++) {
+        const st = orderedStations[i];
+        const x = startX + i * stepX;
+        const isCurrent = st.index === currentStationIndex;
+        const inService = isInActiveService(st.index);
+        const passed = inService && isStationPassed(st.index);
+        const hasTransfers = st.transfers.length > 0;
+
+        // Vertical tick or transfer stem
+        if (isCurrent) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 24, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#157F4E';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 19, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (hasTransfers) {
+          // Stem down to transfer badge(s)
+          ctx.strokeStyle = passed ? '#9AA0A8' : M7_COLORS.SIGNAGE_NAVY;
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(x, lineY + 12);
+          ctx.lineTo(x, lineY + 62);
+          ctx.stroke();
+
+          // White hollow transfer ring
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.lineWidth = 6;
+          ctx.strokeStyle = passed ? '#9AA0A8' : M7_COLORS.SIGNAGE_NAVY;
+          ctx.stroke();
+        } else {
+          // Upward station tick
+          ctx.strokeStyle = !inService
+            ? '#C892AB'
+            : passed
+              ? '#A5ABB4'
+              : M7_COLORS.LINE_PINK;
+          ctx.lineWidth = 10;
+          ctx.beginPath();
+          ctx.moveTo(x, lineY);
+          ctx.lineTo(x, lineY - 24);
+          ctx.stroke();
+        }
+
+        // Draw transfer badges below stem (using real official Metrobüs logo)
+        if (hasTransfers) {
+          if (isCurrent) {
+            ctx.strokeStyle = '#157F4E';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(x, lineY + 20);
+            ctx.lineTo(x, lineY + 62);
+            ctx.stroke();
+          }
+          const badgeCount = st.transfers.length;
+          const badgeSize = 44;
+          const badgeSpacing = 50;
+          const firstBadgeX = x - ((badgeCount - 1) * badgeSpacing) / 2;
+
+          for (let t = 0; t < badgeCount; t++) {
+            const code = st.transfers[t];
+            const bx = firstBadgeX + t * badgeSpacing;
+            const by = lineY + 86;
+            this.drawTransferBadge(ctx, code, bx, by, badgeSize, passed, false);
+          }
+        }
+
+        // Clear "Mekik Aktarma" badge at Mecidiyeköy (index 2)
+        if (st.index === MECIDIYEKOY_STATION_INDEX) {
+          const pillW = 220;
+          const pillH = 44;
+          const pillR = 22;
+          const pillX = Math.max(24, Math.min(w - pillW - 24, x - pillW / 2));
+          const pillY = lineY + 126;
+
+          ctx.save();
+          this.drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillR);
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.fill();
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
+          ctx.stroke();
+
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Mekik Aktarma', pillX + pillW / 2, pillY + pillH / 2 + 1);
+          ctx.restore();
+        }
+
+        // Angled station name above the line
+        ctx.save();
+        ctx.translate(x - 4, lineY - 36);
+        ctx.rotate((-42 * Math.PI) / 180);
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isCurrent
+          ? '#146C43'
+          : passed
+            ? '#969CA6'
+            : inService
+              ? M7_COLORS.SIGNAGE_NAVY
+              : '#4D5A78';
+        ctx.font = `${isCurrent ? 800 : 700} 30px "Segoe UI", Arial, sans-serif`;
+
+        const wrapped = MULTI_LINE_STATION_LABELS[st.name];
+        if (wrapped) {
+          ctx.fillText(wrapped[0], 0, -16);
+          ctx.fillText(wrapped[1], 0, 16);
+        } else {
+          ctx.fillText(st.name, 0, 0);
+        }
+        ctx.restore();
+      }
+
+      // Bottom Warning Red bar
+      const barY = h - 106;
+      const barH = 92;
+      ctx.fillStyle = M7_COLORS.WARNING_RED;
+      ctx.fillRect(0, barY, w, barH);
+
+      // Left and right "Do not lean" circular safety pictograms
+      this.drawNoLeaningIcon(ctx, 270, barY + barH / 2, 34);
+      this.drawNoLeaningIcon(ctx, w - 270, barY + barH / 2, 34);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 50px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Cam Bariyerlere Yaslanmak Tehlikeli ve Yasaktır!', w / 2, barY + barH / 2 + 2);
+
+      texture.needsUpdate = true;
+    };
+
+    draw();
+    this.logoRedrawCallbacks.add(draw);
+
     return {
       texture,
-      dispose: () => texture.dispose(),
+      dispose: () => {
+        this.logoRedrawCallbacks.delete(draw);
+        texture.dispose();
+      },
     };
   }
 
@@ -1533,11 +1667,30 @@ export class SignageGenerator {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(info.stationName, contentX, 88);
 
-      // Transfer text in turquoise
+      // Transfer text in turquoise + official transfer badges (including Metrobüs logo)
+      const activeStation = M7_STATIONS[info.currentIndex];
+      const lcdTransfers = activeStation?.transfers ?? [];
+      const badgeReserveW = lcdTransfers.length > 0 ? lcdTransfers.length * 46 + 12 : 0;
       if (info.transferText) {
         ctx.fillStyle = M7_COLORS.TRAIN_TURQUOISE;
         ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(info.transferText, contentX, 130, maxContentW);
+        ctx.fillText(info.transferText, contentX, 126, Math.max(180, maxContentW - badgeReserveW));
+      }
+      if (lcdTransfers.length > 0) {
+        const badgeSize = 36;
+        const badgeGap = 10;
+        const startBx = w - 24 - (lcdTransfers.length - 1) * (badgeSize + badgeGap) - badgeSize / 2;
+        for (let b = 0; b < lcdTransfers.length; b++) {
+          this.drawTransferBadge(
+            ctx,
+            lcdTransfers[b],
+            startBx + b * (badgeSize + badgeGap),
+            122,
+            badgeSize,
+            false,
+            true,
+          );
+        }
       }
 
       // 17-station progress dots bar at y = 150
@@ -1650,6 +1803,585 @@ export class SignageGenerator {
       setText,
       dispose: () => texture.dispose(),
     };
+  }
+
+  public createExitDirectoryTexture(
+    station: StationData,
+    style: 'hanging' | 'wall' = 'hanging',
+  ): { texture: THREE.CanvasTexture; dispose: () => void } {
+    const canvas = document.createElement('canvas');
+    canvas.width = style === 'hanging' ? 1024 : 768;
+    canvas.height = style === 'hanging' ? 320 : 512;
+    const ctx = canvas.getContext('2d')!;
+    const texture = this.configureTexture(canvas);
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // Crisp off-white Istanbul Metro exit panel with M7 pink top & bottom borders
+      ctx.fillStyle = '#F5F7FA';
+      ctx.fillRect(0, 0, w, h);
+
+      const bandH = style === 'hanging' ? 20 : 24;
+      ctx.fillStyle = M7_COLORS.LINE_PINK;
+      ctx.fillRect(0, 0, w, bandH);
+      ctx.fillRect(0, h - bandH, w, bandH);
+
+      const drawExitBadge = (bx: number, by: number, num: string, boxSize: number) => {
+        ctx.save();
+        this.drawRoundedRectPath(ctx, bx, by - boxSize / 2, boxSize, boxSize, 8);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.stroke();
+
+        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.font = `800 ${Math.round(boxSize * 0.62)}px "Segoe UI", Arial, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(num, bx + boxSize / 2, by + 2);
+        ctx.restore();
+      };
+
+      if (style === 'hanging') {
+        // Horizontal 2-row hanging sign matching refs/Alibeyköy_Metro_İstasyonu_M7_2024.jpg
+        const rowYs = [104, 218];
+        const arrows = ['←', '→'];
+
+        ctx.fillStyle = 'rgba(26, 43, 92, 0.14)';
+        ctx.fillRect(28, h / 2 - 1, w - 56, 2);
+
+        const hasTransfers = station.transfers.length > 0;
+        const badgeReserve = hasTransfers ? station.transfers.length * 76 + 18 : 0;
+
+        for (let r = 0; r < 2; r++) {
+          const ry = rowYs[r];
+          // Green exit tag + "Çıkış" + boxed number
+          ctx.fillStyle = '#0F8A4B';
+          this.drawRoundedRectPath(ctx, 28, ry - 30, 52, 60, 8);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '800 36px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(arrows[r], 54, ry + 1);
+
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.font = '800 34px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('Çıkış', 94, ry - 12);
+          ctx.fillStyle = '#53627C';
+          ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
+          ctx.fillText('Exit', 94, ry + 18);
+
+          drawExitBadge(188, ry, String(r + 1), 54);
+
+          const labelX = 260;
+          const rowBadgeW =
+            r === 1 && hasTransfers ? badgeReserve : r === 0 && station.index === 4 ? 76 : 0;
+          const maxW = w - labelX - 28 - rowBadgeW;
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.font = '700 34px "Segoe UI", Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(station.exits[r], labelX, ry + 1, maxW);
+        }
+
+        // Draw official transfer badges right beside the matching exit row
+        if (hasTransfers) {
+          const targetRowY = station.index === 4 ? rowYs[0] : rowYs[1];
+          const bSize = 62;
+          const bGap = 12;
+          const startBx = w - 30 - (station.transfers.length - 1) * (bSize + bGap) - bSize / 2;
+          for (let t = 0; t < station.transfers.length; t++) {
+            this.drawTransferBadge(
+              ctx,
+              station.transfers[t],
+              startBx + t * (bSize + bGap),
+              targetRowY,
+              bSize,
+              false,
+              false,
+            );
+          }
+        }
+      } else {
+        // Wall-mounted exit directory board matching refs/M7_Alibeyköy_Metro_istasyonu.jpg
+        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.font = '800 40px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('ÇIKIŞLAR / EXITS', 38, 72);
+
+        ctx.fillStyle = 'rgba(26, 43, 92, 0.16)';
+        ctx.fillRect(36, 108, w - 72, 3);
+
+        const blocks = [
+          { y: 168, num: '1', arrow: '→', text: station.exits[0] },
+          { y: 332, num: '2', arrow: '↓', text: station.exits[1] },
+        ];
+
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.font = '800 38px "Segoe UI", Arial, sans-serif';
+          ctx.fillText(`Çıkış`, 40, b.y);
+          ctx.fillStyle = '#53627C';
+          ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
+          ctx.fillText('Exit', 40, b.y + 34);
+
+          drawExitBadge(152, b.y + 8, b.num, 58);
+
+          ctx.fillStyle = '#0F8A4B';
+          ctx.font = '800 44px "Segoe UI", Arial, sans-serif';
+          ctx.fillText(b.arrow, 228, b.y + 8);
+
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.font = '700 32px "Segoe UI", Arial, sans-serif';
+          const parts = b.text.split(' / ');
+          if (parts.length > 1) {
+            ctx.fillText(parts[0], 40, b.y + 80, w - 80);
+            ctx.fillStyle = '#334466';
+            ctx.font = '600 28px "Segoe UI", Arial, sans-serif';
+            ctx.fillText(parts.slice(1).join(' · '), 40, b.y + 116, w - 80);
+          } else {
+            ctx.fillText(b.text, 40, b.y + 84, w - 80);
+          }
+
+          if (i === 0) {
+            ctx.fillStyle = 'rgba(26, 43, 92, 0.14)';
+            ctx.fillRect(36, 286, w - 72, 2);
+          }
+        }
+
+        if (station.transfers.length > 0) {
+          const bSize = 68;
+          const bGap = 14;
+          const startBx = w - 42 - (station.transfers.length - 1) * (bSize + bGap) - bSize / 2;
+          const by = station.index === 4 ? 176 : 340;
+          for (let t = 0; t < station.transfers.length; t++) {
+            this.drawTransferBadge(
+              ctx,
+              station.transfers[t],
+              startBx + t * (bSize + bGap),
+              by,
+              bSize,
+              false,
+              false,
+            );
+          }
+        }
+      }
+
+      texture.needsUpdate = true;
+    };
+
+    draw();
+    this.logoRedrawCallbacks.add(draw);
+
+    return {
+      texture,
+      dispose: () => {
+        this.logoRedrawCallbacks.delete(draw);
+        texture.dispose();
+      },
+    };
+  }
+
+  public createViaductPortalTexture(station: StationData): {
+    texture: THREE.CanvasTexture;
+    dispose: () => void;
+  } {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1536;
+    canvas.height = 384;
+    const ctx = canvas.getContext('2d')!;
+    const texture = this.configureTexture(canvas);
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // Off-white matte enamel architectural viaduct arch fascia (matches refs/orig.jpg)
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#EAEDE8');
+      bg.addColorStop(1, '#DCE1DC');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle curved arch shadow along top edge
+      ctx.strokeStyle = 'rgba(40, 48, 56, 0.24)';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, 88);
+      ctx.quadraticCurveTo(w / 2, -20, w, 88);
+      ctx.stroke();
+
+      // Left M7 pink roundel
+      this.drawM7Logo(ctx, 260, 168, 44);
+
+      // Bold 3D metallic-gray Turkish station title matching refs/orig.jpg
+      const titleText = `${station.name.toLocaleUpperCase('tr-TR')} İSTASYONU`;
+      ctx.font = '800 72px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(20, 24, 30, 0.34)';
+      ctx.fillText(titleText, 330, 174, 860);
+      ctx.fillStyle = '#52585E';
+      ctx.fillText(titleText, 326, 170, 860);
+
+      // Right iconic Istanbul Metro blue-red M emblem
+      const mx = w - 210;
+      const my = 186;
+      ctx.save();
+      ctx.fillStyle = '#1B387C';
+      ctx.beginPath();
+      ctx.arc(mx, my, 54, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#C8232C';
+      ctx.beginPath();
+      ctx.moveTo(mx - 36, my + 24);
+      ctx.lineTo(mx, my + 62);
+      ctx.lineTo(mx + 36, my + 24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 68px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('M', mx, my + 2);
+      ctx.restore();
+
+      // Year "2020" & "GİRİŞ 1"
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#585F66';
+      ctx.font = '700 40px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('2020', w / 2, 248);
+
+      ctx.font = '800 46px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('GİRİŞ', w / 2 - 36, 316);
+      this.drawRoundedRectPath(ctx, w / 2 + 44, 286, 56, 56, 8);
+      ctx.strokeStyle = '#585F66';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.fillText('1', w / 2 + 72, 316);
+
+      texture.needsUpdate = true;
+    };
+
+    draw();
+    this.logoRedrawCallbacks.add(draw);
+
+    return {
+      texture,
+      dispose: () => {
+        this.logoRedrawCallbacks.delete(draw);
+        texture.dispose();
+      },
+    };
+  }
+
+  public createRedInfoPillarTexture(station: StationData): {
+    texture: THREE.CanvasTexture;
+    dispose: () => void;
+  } {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 1024;
+    const ctx = canvas.getContext('2d')!;
+    const texture = this.configureTexture(canvas);
+
+    ctx.fillStyle = '#CE262D';
+    ctx.fillRect(0, 0, 256, 1024);
+
+    // Subtle vertical metallic bevel
+    const grad = ctx.createLinearGradient(0, 0, 256, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0.12)');
+    grad.addColorStop(0.5, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.16)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 1024);
+
+    // Top SOS / Emergency Help header box
+    ctx.fillStyle = '#FFFFFF';
+    this.drawRoundedRectPath(ctx, 26, 72, 204, 150, 12);
+    ctx.fill();
+    ctx.fillStyle = '#C8232C';
+    ctx.font = '900 54px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SOS', 128, 124);
+    ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+    ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('ACİL YARDIM', 128, 184);
+
+    // Intercom speaker grille & call button panel
+    ctx.fillStyle = '#1D222B';
+    this.drawRoundedRectPath(ctx, 42, 310, 172, 240, 10);
+    ctx.fill();
+    ctx.fillStyle = '#6A727F';
+    for (let gy = 344; gy <= 416; gy += 14) {
+      ctx.fillRect(66, gy, 124, 5);
+    }
+    ctx.fillStyle = '#E53935';
+    ctx.beginPath();
+    ctx.arc(128, 488, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Lower white info plate
+    ctx.fillStyle = '#F5F7FA';
+    this.drawRoundedRectPath(ctx, 26, 610, 204, 210, 10);
+    ctx.fill();
+    ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+    ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('METRO İSTANBUL', 128, 652);
+    ctx.fillStyle = '#39465E';
+    ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(station.name.toLocaleUpperCase('tr-TR'), 128, 696, 184);
+    ctx.fillStyle = '#55637A';
+    ctx.font = '600 18px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('ALO 153', 128, 760);
+
+    texture.needsUpdate = true;
+    return {
+      texture,
+      dispose: () => texture.dispose(),
+    };
+  }
+
+  public createPerforatedMetalTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    // Dark anodized perforated architectural metal band (matches refs/Kağıthane_Metro_İstasyonu_M7_2024.jpg)
+    ctx.fillStyle = '#1E232B';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle metallic sheen gradient
+    const sheen = ctx.createLinearGradient(0, 0, 0, size);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.09)');
+    sheen.addColorStop(0.5, 'rgba(0,0,0,0.05)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0.06)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, size, size);
+
+    // Punch crisp staggered circular perforation grid using destination-out
+    ctx.globalCompositeOperation = 'destination-out';
+    const spacing = 16;
+    const holeR = 3.8;
+    for (let row = 0; row < size / spacing; row++) {
+      const y = row * spacing + spacing / 2;
+      const offsetX = row % 2 === 0 ? 0 : spacing / 2;
+      for (let col = -1; col <= size / spacing; col++) {
+        const x = col * spacing + offsetX + spacing / 2;
+        ctx.beginPath();
+        ctx.arc(x, y, holeR, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
+        ctx.fill();
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Crisp horizontal top & bottom frame borders
+    ctx.fillStyle = '#13171D';
+    ctx.fillRect(0, 0, size, 8);
+    ctx.fillRect(0, size - 8, size, 8);
+
+    return this.configureRepeatColorTexture(canvas);
+  }
+
+  public createConcourseMosaicTexture(accentColor: string): THREE.CanvasTexture {
+    const w = 1024;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    // Geometric modular concourse cladding matching refs/orig.jpg (yellow, orange, white, gray, charcoal)
+    const palette = ['#F0F2F5', '#D2D7DE', '#9BA3AE', '#454C56', '#F2C929', accentColor];
+    const cols = 8;
+    const rows = 4;
+    const cellW = w / cols;
+    const cellH = h / rows;
+
+    const layout: number[][] = [
+      [1, 2, 0, 3, 2, 1, 5, 2],
+      [4, 4, 1, 0, 3, 0, 5, 3],
+      [4, 0, 4, 2, 1, 2, 3, 0],
+      [0, 1, 4, 0, 2, 1, 0, 2],
+    ];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const color = palette[layout[r][c]];
+        ctx.fillStyle = color;
+        ctx.fillRect(c * cellW, r * cellH, cellW, cellH);
+
+        // Subtle satin panel highlight
+        const grad = ctx.createLinearGradient(0, r * cellH, 0, (r + 1) * cellH);
+        grad.addColorStop(0, 'rgba(255,255,255,0.10)');
+        grad.addColorStop(1, 'rgba(0,0,0,0.08)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(c * cellW, r * cellH, cellW, cellH);
+      }
+    }
+
+    // Architectural reveal seams
+    ctx.strokeStyle = '#252B33';
+    ctx.lineWidth = 4;
+    for (let c = 0; c <= cols; c++) {
+      ctx.beginPath();
+      ctx.moveTo(c * cellW, 0);
+      ctx.lineTo(c * cellW, h);
+      ctx.stroke();
+    }
+    for (let r = 0; r <= rows; r++) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * cellH);
+      ctx.lineTo(w, r * cellH);
+      ctx.stroke();
+    }
+
+    return this.configureTexture(canvas);
+  }
+
+  public createViaductSkyTexture(): THREE.CanvasTexture {
+    const w = 1024;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    // Crisp Istanbul daylight sky gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0.0, '#3C82C8');
+    sky.addColorStop(0.32, '#6BAEE5');
+    sky.addColorStop(0.54, '#B9DBF5');
+    sky.addColorStop(0.66, '#DFEEF9');
+    sky.addColorStop(1.0, '#C7D3DF');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+
+    // Warm sun glow in upper-east quadrant
+    const sunGlow = ctx.createRadialGradient(w * 0.74, h * 0.24, 6, w * 0.74, h * 0.24, 150);
+    sunGlow.addColorStop(0, 'rgba(255, 252, 236, 0.95)');
+    sunGlow.addColorStop(0.35, 'rgba(255, 246, 214, 0.42)');
+    sunGlow.addColorStop(1, 'rgba(255, 246, 214, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Soft layered cumulus cloud puffs
+    const drawCloud = (cx: number, cy: number, scale: number, alpha: number) => {
+      const puffs: Array<[number, number, number]> = [
+        [-42, 8, 28],
+        [-16, -6, 36],
+        [18, -2, 34],
+        [46, 10, 26],
+        [4, 12, 30],
+      ];
+      for (const [dx, dy, r] of puffs) {
+        const px = cx + dx * scale;
+        const py = cy + dy * scale;
+        const rad = r * scale;
+        const g = ctx.createRadialGradient(px, py - rad * 0.2, rad * 0.15, px, py, rad);
+        g.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+        g.addColorStop(0.7, `rgba(244, 249, 255, ${alpha * 0.65})`);
+        g.addColorStop(1, 'rgba(244, 249, 255, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    drawCloud(160, 148, 1.35, 0.72);
+    drawCloud(410, 128, 1.65, 0.68);
+    drawCloud(670, 162, 1.25, 0.6);
+    drawCloud(890, 142, 1.5, 0.72);
+    drawCloud(280, 205, 1.1, 0.48);
+    drawCloud(560, 210, 1.3, 0.5);
+    drawCloud(810, 202, 1.15, 0.45);
+
+    const tex = this.configureTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  }
+
+  public createApartmentFacadeTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    // Neutral light warm stucco base (tinted per-instance via InstancedMesh instanceColor)
+    ctx.fillStyle = '#E6E2DC';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle horizontal floor slab bands
+    for (let y = 0; y < size; y += 32) {
+      ctx.fillStyle = 'rgba(70, 74, 82, 0.16)';
+      ctx.fillRect(0, y, size, 3);
+    }
+
+    // Crisp Istanbul apartment windows & recessed balcony openings
+    for (let row = 0; row < 8; row++) {
+      const wy = row * 32 + 7;
+      for (let col = 0; col < 6; col++) {
+        const wx = col * 42 + 8;
+        ctx.fillStyle = '#4C647D';
+        ctx.fillRect(wx, wy, 26, 18);
+        // Sky reflection tint on upper glass pane
+        ctx.fillStyle = 'rgba(180, 214, 240, 0.45)';
+        ctx.fillRect(wx + 2, wy + 2, 22, 7);
+        // White PVC frame divider
+        ctx.strokeStyle = '#F2F4F7';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(wx, wy, 26, 18);
+      }
+    }
+
+    return this.configureRepeatColorTexture(canvas);
+  }
+
+  public createSunlightStreakTexture(): THREE.CanvasTexture {
+    const w = 512;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
+
+    // Diagonal sunlit beams separated by crisp viaduct structural shadow bands (matches refs/M7_Alibeyköy_Metro_istasyonu.jpg)
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(-0.34);
+    ctx.translate(-w, -h);
+
+    for (let y = 0; y < h * 2.2; y += 112) {
+      const grad = ctx.createLinearGradient(0, y, 0, y + 66);
+      grad.addColorStop(0.0, 'rgba(255, 248, 224, 0)');
+      grad.addColorStop(0.14, 'rgba(255, 249, 228, 0.56)');
+      grad.addColorStop(0.86, 'rgba(255, 249, 228, 0.52)');
+      grad.addColorStop(1.0, 'rgba(255, 248, 224, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, y, w * 2.2, 66);
+    }
+    ctx.restore();
+
+    const tex = this.configureRepeatColorTexture(canvas);
+    return tex;
   }
 
   public createGlowTexture(): THREE.CanvasTexture {

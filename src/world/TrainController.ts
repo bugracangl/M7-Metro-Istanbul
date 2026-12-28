@@ -323,8 +323,9 @@ export class TrainController {
         return;
       }
 
-      this.player.setPosition(0, 5.0, -21.5);
-      this.player.lookAt(0, 6.55, -14.5);
+      const concourseY = this.stationManager.getActiveStation()?.concourseY ?? 5.0;
+      this.player.setPosition(0, concourseY, -21.5);
+      this.player.lookAt(0, concourseY + 1.55, -14.5);
       this.metroState.playerZone = 'CONCOURSE';
       return;
     }
@@ -342,7 +343,7 @@ export class TrainController {
         this.metroState.playerZone = 'TRAIN';
       }
     } else if (this.metroState.playerZone === 'TRAIN') {
-      this.metroState.playerZone = foot.y >= 2.5 ? 'CONCOURSE' : 'PLATFORM';
+      this.metroState.playerZone = Math.abs(foot.y) >= 2.5 ? 'CONCOURSE' : 'PLATFORM';
     }
 
     this.stepStateMachine(scaledDeltaTime, foot, aboard);

@@ -57,6 +57,8 @@ export interface BuiltStation {
   root: THREE.Group;
   stationIndex: number;
   layout: StationData['layout'];
+  structureType: StationData['structureType'];
+  concourseY: number;
   platformSafeXRange: [number, number];
   setDoorsOpen: (side: PaksSide | 'both', openRatio: number) => void;
   setTrainEta: (direction: MetroDirection, etaSec: number | null, docked: boolean) => void;
@@ -74,6 +76,8 @@ const PLATFORM_LENGTH = 92;
 const PLATFORM_HALF_LEN = PLATFORM_LENGTH / 2; // 46m
 const CONCOURSE_Y = 5.0;
 const CONCOURSE_CEILING_Y = 8.4;
+const VIADUCT_CONCOURSE_Y = -5.0;
+const VIADUCT_CONCOURSE_CEILING_Y = -1.42;
 const TURNSTILE_Z = -15.0;
 const STAIR_TOP_Z = -8.0;
 const STAIR_BOTTOM_Z = 2.0;
@@ -94,6 +98,10 @@ export class StationBuilder {
   private readonly sharedTactile: PbrTextureSet;
   private readonly sharedBoardingTex: THREE.CanvasTexture;
   private readonly sharedReaderTex: THREE.CanvasTexture;
+  private readonly sharedPerforatedMetal: THREE.CanvasTexture;
+  private readonly sharedViaductSky: THREE.CanvasTexture;
+  private readonly sharedApartmentFacade: THREE.CanvasTexture;
+  private readonly sharedSunlightStreaks: THREE.CanvasTexture;
 
   constructor(private readonly signage: SignageGenerator) {
     this.sharedLightGranite = this.signage.createGraniteTileTextures('light');
@@ -104,6 +112,10 @@ export class StationBuilder {
     this.sharedTactile = this.signage.createTactileYellowTextures();
     this.sharedBoardingTex = this.signage.createBoardingDecalTexture();
     this.sharedReaderTex = this.signage.createIstanbulkartReaderTexture();
+    this.sharedPerforatedMetal = this.signage.createPerforatedMetalTexture();
+    this.sharedViaductSky = this.signage.createViaductSkyTexture();
+    this.sharedApartmentFacade = this.signage.createApartmentFacadeTexture();
+    this.sharedSunlightStreaks = this.signage.createSunlightStreakTexture();
   }
 
   public buildStation(
@@ -163,6 +175,8 @@ export class StationBuilder {
 
     // Layout-specific shaft alignment (computed up front so floor UV repeats match true tile scale)
     const isIsland = station.layout === 'island';
+    const isViaduct = station.structureType === 'viaduct';
+    const concourseY = isViaduct ? VIADUCT_CONCOURSE_Y : CONCOURSE_Y;
     const shaftMinX = isIsland ? -2.0 : -0.8;
     const shaftMaxX = isIsland ? 2.0 : 2.6;
     const shaftMidX = (shaftMinX + shaftMaxX) / 2;
@@ -568,8 +582,9 @@ export class StationBuilder {
     const peronlarSign = this.signage.createWayfindingTexture({
       title: 'Peronlar',
       subtitle: peronlarSubtitle,
-      arrow: 'down',
+      arrow: isViaduct ? 'up' : 'down',
       variant: 'metro',
+      transferBadges: station.transfers.length > 0 ? station.transfers : undefined,
     });
     textureDisposers.push(peronlarSign.dispose);
     const peronlarSignMat = trackMat(
@@ -598,6 +613,7 @@ export class StationBuilder {
       subtitle: sideASubtitle,
       arrow: 'left',
       variant: 'metro',
+      transferBadges: station.transfers.length > 0 ? station.transfers : undefined,
     });
     textureDisposers.push(sideADirSign.dispose);
     const mahmutbeyDirSignMat = trackMat(
@@ -625,6 +641,7 @@ export class StationBuilder {
       subtitle: sideBSubtitle,
       arrow: 'right',
       variant: 'metro',
+      transferBadges: station.transfers.length > 0 ? station.transfers : undefined,
     });
     textureDisposers.push(sideBDirSign.dispose);
     const yildizDirSignMat = trackMat(
@@ -635,20 +652,47 @@ export class StationBuilder {
       }),
     );
 
-    const cikisSign = this.signage.createWayfindingTexture({
-      title: 'Çıkış',
-      subtitle: 'Turnike Holü',
-      variant: 'exit',
-      showLogo: false,
-    });
-    textureDisposers.push(cikisSign.dispose);
-    const cikisSignMat = trackMat(
+    // Authentic Çıkış 1 / Çıkış 2 exit directory boards (hanging & wall variants) for all 17 stations
+    const exitDirHanging = this.signage.createExitDirectoryTexture(station, 'hanging');
+    textureDisposers.push(exitDirHanging.dispose);
+    const exitDirHangingMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: cikisSign.texture,
-        roughness: 0.35,
-        metalness: 0.08,
+        map: exitDirHanging.texture,
+        roughness: 0.34,
+        metalness: 0.06,
       }),
     );
+
+    const exitDirWall = this.signage.createExitDirectoryTexture(station, 'wall');
+    textureDisposers.push(exitDirWall.dispose);
+    const exitDirWallMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: exitDirWall.texture,
+        roughness: 0.34,
+        metalness: 0.06,
+      }),
+    );
+
+    // Dedicated transfer signboard (displays official Metrobüs logo + M2 badge at Mecidiyeköy, etc.)
+    let transferSignMat: THREE.MeshStandardMaterial | null = null;
+    if (station.transfers.length > 0) {
+      const transferSign = this.signage.createWayfindingTexture({
+        title: isMecidiyekoy ? 'M2 Metro · Metrobüs' : `${station.transfers.join(' / ')} Aktarma`,
+        subtitle: station.transferTextTr,
+        arrow: 'up',
+        variant: 'metro',
+        showLogo: false,
+        transferBadges: station.transfers,
+      });
+      textureDisposers.push(transferSign.dispose);
+      transferSignMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: transferSign.texture,
+          roughness: 0.34,
+          metalness: 0.08,
+        }),
+      );
+    }
 
     const greenExitUp = this.signage.createGlowingExitSignTexture('up');
     textureDisposers.push(greenExitUp.dispose);
@@ -778,389 +822,454 @@ export class StationBuilder {
       root.add(group);
     };
 
+    const dummy = new THREE.Object3D();
+
+    // Helper for suspended Live LED Departure Screen (matches refs/m7yildiz.jpg & refs/orig.jpg)
+    const addLiveLedScreen = (
+      x: number,
+      y: number,
+      z: number,
+      ceilingY: number,
+      screenDir: MetroDirection,
+      destinationText: string,
+    ): void => {
+      const handle = this.signage.createLiveLedScreen(screenDir, destinationText);
+      ledScreens.push({ handle, dir: screenDir });
+      textureDisposers.push(handle.dispose);
+
+      const ledScreenMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: handle.texture,
+          emissiveMap: handle.texture,
+          emissive: '#FFFFFF',
+          emissiveIntensity: 0.82,
+          roughness: 0.2,
+          metalness: 0.05,
+        }),
+      );
+
+      const group = new THREE.Group();
+      group.position.set(x, y, z);
+
+      // Dark metallic bezel housing
+      const housing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.78, 0.52, 0.14)), darkSteelMat);
+      group.add(housing);
+
+      // Double-sided glowing LED faces (visible walking both directions along platform/concourse)
+      const faceGeo = trackGeo(new THREE.PlaneGeometry(1.68, 0.44));
+      const front = new THREE.Mesh(faceGeo, ledScreenMat);
+      front.position.z = 0.073;
+      group.add(front);
+
+      const back = new THREE.Mesh(faceGeo, ledScreenMat);
+      back.position.z = -0.073;
+      back.rotation.y = Math.PI;
+      group.add(back);
+
+      const rodLen = Math.max(0.22, ceilingY - (y + 0.26));
+      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, rodLen, 8));
+      for (const rx of [-0.62, 0.62]) {
+        const rod = new THREE.Mesh(rodGeo, stainlessMat);
+        rod.position.set(rx, 0.26 + rodLen / 2, 0);
+        group.add(rod);
+      }
+
+      root.add(group);
+    };
+
+    // Shared builder for 5 modern stainless-steel interactive turnstiles at Z = TURNSTILE_Z
+    const buildTurnstileRow = (yBase: number, cMinX: number, cMaxX: number): void => {
+      const cabinetXs = [-3.0, -1.8, -0.6, 0.6, 1.8, 3.0];
+      const aisleXs = [-2.4, -1.2, 0.0, 1.2, 2.4];
+
+      for (const cx of cabinetXs) {
+        addBox(cx, yBase + 0.5, TURNSTILE_Z, 0.26, 1.0, 1.36, stainlessMat, true, true, true);
+        addBox(cx, yBase + 0.03, TURNSTILE_Z, 0.28, 0.06, 1.4, skirtingTrimMat);
+        addBox(cx, yBase + 1.02, TURNSTILE_Z, 0.27, 0.04, 1.32, blackGraniteMat);
+        addBox(cx, yBase + 0.5, TURNSTILE_Z - 0.69, 0.24, 0.92, 0.05, darkSteelMat);
+        addBox(cx, yBase + 0.5, TURNSTILE_Z + 0.69, 0.24, 0.92, 0.05, darkSteelMat);
+      }
+
+      // Side glass barriers closing the rest of the concourse width
+      const leftBarrierW = Math.abs(cMinX - -3.13);
+      addBox((cMinX + -3.13) / 2, yBase + 0.62, TURNSTILE_Z, leftBarrierW, 1.24, 0.06, barrierGlassMat);
+      addBox((cMinX + -3.13) / 2, yBase + 1.25, TURNSTILE_Z, leftBarrierW, 0.06, 0.08, stainlessMat);
+      addBox((cMinX + -3.13) / 2, yBase + 0.05, TURNSTILE_Z, leftBarrierW, 0.1, 0.09, skirtingTrimMat);
+      player.addWallCollider({
+        minX: cMinX,
+        maxX: -3.13,
+        minY: yBase,
+        maxY: yBase + 2.5,
+        minZ: TURNSTILE_Z - 0.18,
+        maxZ: TURNSTILE_Z + 0.18,
+      });
+
+      const rightBarrierW = Math.abs(cMaxX - 3.13);
+      addBox((3.13 + cMaxX) / 2, yBase + 0.62, TURNSTILE_Z, rightBarrierW, 1.24, 0.06, barrierGlassMat);
+      addBox((3.13 + cMaxX) / 2, yBase + 1.25, TURNSTILE_Z, rightBarrierW, 0.06, 0.08, stainlessMat);
+      addBox((3.13 + cMaxX) / 2, yBase + 0.05, TURNSTILE_Z, rightBarrierW, 0.1, 0.09, skirtingTrimMat);
+      player.addWallCollider({
+        minX: 3.13,
+        maxX: cMaxX,
+        minY: yBase,
+        maxY: yBase + 2.5,
+        minZ: TURNSTILE_Z - 0.18,
+        maxZ: TURNSTILE_Z + 0.18,
+      });
+
+      const flapGeo = trackGeo(new THREE.BoxGeometry(0.44, 0.72, 0.03));
+      const readerPadGeo = trackGeo(new THREE.PlaneGeometry(0.18, 0.18));
+      const hitBoxMat = trackMat(new THREE.MeshBasicMaterial({ visible: false }));
+      const hitBoxGeo = trackGeo(new THREE.BoxGeometry(0.92, 1.5, 0.65));
+
+      for (let i = 0; i < aisleXs.length; i++) {
+        const ax = aisleXs[i];
+        const rightCabX = cabinetXs[i + 1];
+
+        const leftFlap = new THREE.Mesh(flapGeo, flapGlassMat);
+        leftFlap.position.set(ax - 0.23, yBase + 0.56, TURNSTILE_Z);
+        root.add(leftFlap);
+
+        const rightFlap = new THREE.Mesh(flapGeo, flapGlassMat);
+        rightFlap.position.set(ax + 0.23, yBase + 0.56, TURNSTILE_Z);
+        root.add(rightFlap);
+
+        const readerGlowMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            map: this.sharedReaderTex,
+            emissive: '#1E88E5',
+            emissiveIntensity: 0.65,
+            roughness: 0.25,
+            metalness: 0.1,
+          }),
+        );
+        const statusMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#1A2B5C',
+            emissive: '#2AA4F4',
+            emissiveIntensity: 1.2,
+            roughness: 0.25,
+          }),
+        );
+
+        const interactGroup = new THREE.Group();
+        root.add(interactGroup);
+
+        const readerPad = new THREE.Mesh(readerPadGeo, readerGlowMat);
+        readerPad.position.set(rightCabX, yBase + 1.046, TURNSTILE_Z - 0.45);
+        readerPad.rotation.x = -Math.PI / 2 + 0.18;
+        interactGroup.add(readerPad);
+
+        const statusBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.05, 0.04)), statusMat);
+        statusBar.position.set(rightCabX, yBase + 0.9, TURNSTILE_Z - 0.72);
+        interactGroup.add(statusBar);
+
+        const hitBox = new THREE.Mesh(hitBoxGeo, hitBoxMat);
+        hitBox.position.set(ax, yBase + 1.2, TURNSTILE_Z - 0.45);
+        interactGroup.add(hitBox);
+
+        const gateCollider: WallCollider = {
+          minX: ax - 0.46,
+          maxX: ax + 0.46,
+          minY: yBase,
+          maxY: yBase + 1.6,
+          minZ: TURNSTILE_Z - 0.16,
+          maxZ: TURNSTILE_Z + 0.16,
+        };
+        player.addWallCollider(gateCollider);
+
+        const gateState: TurnstileGateState = {
+          aisleX: ax,
+          gateZ: TURNSTILE_Z,
+          collider: gateCollider,
+          colliderActive: true,
+          openTimer: 0,
+          openProgress: 0,
+          leftFlap,
+          rightFlap,
+          statusMat,
+          readerGlowMat,
+        };
+        turnstiles.push(gateState);
+
+        interaction.register({
+          object: interactGroup,
+          label: 'İstanbulkart Okut',
+          onInteract: () => {
+            gateState.openTimer = 6.0;
+            if (gateState.colliderActive) {
+              player.removeWallCollider(gateState.collider);
+              gateState.colliderActive = false;
+            }
+            gateState.statusMat.emissive.set('#18D26E');
+            gateState.statusMat.emissiveIntensity = 2.0;
+            gateState.readerGlowMat.emissive.set('#18D26E');
+            gateState.readerGlowMat.emissiveIntensity = 1.4;
+            onTurnstileScan?.();
+          },
+        });
+      }
+    };
+
     // =========================================================================
-    // 1. UPPER CONCOURSE (TURNİKE HOLÜ) — y = 5.0m .. 8.4m
+    // 1. CONCOURSE (TURNİKE HOLÜ) & 2. STAIR/ESCALATOR SHAFT
+    //    Underground: Upper concourse y = +5.0 -> stairs DOWN to platform y = 0.0
+    //    Viaduct:     Ground concourse y = -5.0 -> stairs UP to platform y = 0.0
     // =========================================================================
     const concourseMinX = -7.5;
     const concourseMaxX = 7.5;
     const concourseMinZ = -24.0;
     const concourseMaxZ = 5.5;
     const slabThickness = 0.35;
+    const shaftW = shaftMaxX - shaftMinX;
 
-    // Split concourse floor slabs cleanly around stairwell cutout [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
-    const addConcourseFloorSegment = (
-      x1: number,
-      x2: number,
-      z1: number,
-      z2: number,
-    ): void => {
-      const w = x2 - x1;
-      const d = z2 - z1;
-      if (w <= 0.02 || d <= 0.02) return;
-      addBox(
-        (x1 + x2) / 2,
-        CONCOURSE_Y - slabThickness / 2,
-        (z1 + z2) / 2,
-        w,
-        slabThickness,
-        d,
-        concourseFloorMat,
-        false,
-        false,
-        true,
+    if (!isViaduct) {
+      // Split concourse floor slabs cleanly around stairwell cutout [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
+      const addConcourseFloorSegment = (
+        x1: number,
+        x2: number,
+        z1: number,
+        z2: number,
+      ): void => {
+        const w = x2 - x1;
+        const d = z2 - z1;
+        if (w <= 0.02 || d <= 0.02) return;
+        addBox(
+          (x1 + x2) / 2,
+          CONCOURSE_Y - slabThickness / 2,
+          (z1 + z2) / 2,
+          w,
+          slabThickness,
+          d,
+          concourseFloorMat,
+          false,
+          false,
+          true,
+        );
+        player.addWalkableSurface({
+          minX: x1,
+          maxX: x2,
+          minZ: z1,
+          maxZ: z2,
+          minHeight: CONCOURSE_Y,
+          maxHeight: CONCOURSE_Y,
+          rampAxis: 'none',
+        });
+      };
+
+      // North main concourse (unpaid + turnstiles + paid entry before stairs)
+      addConcourseFloorSegment(concourseMinX, concourseMaxX, concourseMinZ, STAIR_TOP_Z);
+      // West flank beside stairwell
+      addConcourseFloorSegment(concourseMinX, shaftMinX, STAIR_TOP_Z, CUTOUT_END_Z);
+      // East flank beside stairwell
+      addConcourseFloorSegment(shaftMaxX, concourseMaxX, STAIR_TOP_Z, CUTOUT_END_Z);
+      // South overlook balcony past stairwell
+      addConcourseFloorSegment(concourseMinX, concourseMaxX, CUTOUT_END_Z, concourseMaxZ);
+
+      // Concourse perimeter walls + dark floor skirting & ceiling shadow reveal trim
+      const concourseH = CONCOURSE_CEILING_Y - CONCOURSE_Y;
+      const concourseMidY = CONCOURSE_Y + concourseH / 2;
+      addBox(0, concourseMidY, concourseMinZ - 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
+      addBox(0, concourseMidY, concourseMaxZ + 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
+      addBox(concourseMinX - 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
+      addBox(concourseMaxX + 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
+
+      // Concourse dark skirting base & upper ceiling contact-shadow trim
+      addBox(0, CONCOURSE_Y + 0.06, concourseMinZ + 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
+      addBox(0, CONCOURSE_Y + 0.06, concourseMaxZ - 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
+      addBox(concourseMinX + 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
+
+      addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMinZ + 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
+      addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMaxZ - 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
+      addBox(concourseMinX + 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
+
+      // Concourse wall M7 pink datum stripes + distinct per-station architectural accent band
+      addBox(concourseMinX + 0.02, CONCOURSE_Y + 2.28, -9.25, 0.04, 0.14, 29.4, pinkAccentMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_Y + 2.28, -9.25, 0.04, 0.14, 29.4, pinkAccentMat);
+      addBox(concourseMinX + 0.02, CONCOURSE_Y + 2.04, -9.25, 0.04, 0.24, 29.4, accentPanelMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_Y + 2.04, -9.25, 0.04, 0.24, 29.4, accentPanelMat);
+
+      // Concourse street-entrance glass vestibule framing + authentic Çıkış 1 / Çıkış 2 directory behind spawn (Z = -23.95)
+      addBox(0, CONCOURSE_Y + 1.35, -23.92, 4.4, 2.7, 0.08, barrierGlassMat);
+      addBox(-2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
+      addBox(2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
+      addBox(0, CONCOURSE_Y + 2.72, -23.9, 4.52, 0.14, 0.14, stainlessMat);
+      addHangingSign(0, CONCOURSE_Y + 2.74, -22.0, 2.6, 0.78, CONCOURSE_CEILING_Y - 0.3, exitDirHangingMat, exitDirHangingMat, 0);
+      addGreenExitSign(0, CONCOURSE_Y + 2.94, -23.25, CONCOURSE_CEILING_Y - 0.3, 0);
+
+      // Concourse wall-mounted Çıkış 1 / Çıkış 2 directory plaque beside entrance
+      const concourseExitPlaque = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(1.45, 0.96)),
+        exitDirWallMat,
       );
-      player.addWalkableSurface({
-        minX: x1,
-        maxX: x2,
-        minZ: z1,
-        maxZ: z2,
-        minHeight: CONCOURSE_Y,
-        maxHeight: CONCOURSE_Y,
-        rampAxis: 'none',
+      concourseExitPlaque.position.set(concourseMinX + 0.04, CONCOURSE_Y + 1.55, -18.0);
+      concourseExitPlaque.rotation.y = Math.PI / 2;
+      root.add(concourseExitPlaque);
+
+      // Concourse & stairwell top exposed dark ceiling plenum + open metal grid + white LEDs + accent/red panels
+      const concourseGridY = CONCOURSE_CEILING_Y - 0.32; // 8.08m
+      addBox(0, CONCOURSE_CEILING_Y + 0.14, -9.25, 15.4, 0.24, 30.0, darkCeilingMat);
+
+      // Longitudinal dark grid beams across full concourse & stairwell top (7 beams)
+      const concourseLongXs = [-6, -4, -2, 0, 2, 4, 6];
+      const concourseLongBeams = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(0.1, 0.14, 29.6)),
+        gridMetalMat,
+        concourseLongXs.length,
+      );
+      concourseLongXs.forEach((bx, i) => {
+        dummy.position.set(bx, concourseGridY, -9.25);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        concourseLongBeams.setMatrixAt(i, dummy.matrix);
       });
-    };
+      concourseLongBeams.instanceMatrix.needsUpdate = true;
+      root.add(concourseLongBeams);
 
-    // North main concourse (unpaid + turnstiles + paid entry before stairs)
-    addConcourseFloorSegment(concourseMinX, concourseMaxX, concourseMinZ, STAIR_TOP_Z);
-    // West flank beside stairwell
-    addConcourseFloorSegment(concourseMinX, shaftMinX, STAIR_TOP_Z, CUTOUT_END_Z);
-    // East flank beside stairwell
-    addConcourseFloorSegment(shaftMaxX, concourseMaxX, STAIR_TOP_Z, CUTOUT_END_Z);
-    // South overlook balcony past stairwell
-    addConcourseFloorSegment(concourseMinX, concourseMaxX, CUTOUT_END_Z, concourseMaxZ);
+      // Cross dark grid beams across full concourse & stairwell top (10 beams)
+      const concourseCrossZs: number[] = [];
+      for (let z = -22.5; z <= 4.6; z += 3.0) {
+        concourseCrossZs.push(z);
+      }
+      const concourseCrossBeams = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(15.0, 0.12, 0.1)),
+        gridMetalMat,
+        concourseCrossZs.length,
+      );
+      concourseCrossZs.forEach((bz, i) => {
+        dummy.position.set(0, concourseGridY, bz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        concourseCrossBeams.setMatrixAt(i, dummy.matrix);
+      });
+      concourseCrossBeams.instanceMatrix.needsUpdate = true;
+      root.add(concourseCrossBeams);
 
-    // Concourse perimeter walls + dark floor skirting & ceiling shadow reveal trim
-    const concourseH = CONCOURSE_CEILING_Y - CONCOURSE_Y;
-    const concourseMidY = CONCOURSE_Y + concourseH / 2;
-    addBox(0, concourseMidY, concourseMinZ - 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
-    addBox(0, concourseMidY, concourseMaxZ + 0.15, 15.4, concourseH, 0.3, wallPanelMat, true);
-    addBox(concourseMinX - 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
-    addBox(concourseMaxX + 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
+      // Concourse & stairwell top square white recessed LEDs + accentColor + red acoustic panels
+      const concourseLedCoords: Array<[number, number]> = [];
+      const concourseAccentCoords: Array<[number, number]> = [];
+      const concourseRedCoords: Array<[number, number]> = [];
 
-    // Concourse dark skirting base & upper ceiling contact-shadow trim
-    addBox(0, CONCOURSE_Y + 0.06, concourseMinZ + 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
-    addBox(0, CONCOURSE_Y + 0.06, concourseMaxZ - 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
-    addBox(concourseMinX + 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
-    addBox(concourseMaxX - 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
-
-    addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMinZ + 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
-    addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMaxZ - 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
-    addBox(concourseMinX + 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
-    addBox(concourseMaxX - 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
-
-    // Concourse wall pink datum stripes
-    addBox(concourseMinX + 0.02, CONCOURSE_Y + 2.25, -9.25, 0.04, 0.16, 29.4, pinkAccentMat);
-    addBox(concourseMaxX - 0.02, CONCOURSE_Y + 2.25, -9.25, 0.04, 0.16, 29.4, pinkAccentMat);
-
-    // Concourse street-entrance glass vestibule framing behind spawn (Z = -23.95)
-    addBox(0, CONCOURSE_Y + 1.35, -23.92, 4.4, 2.7, 0.08, barrierGlassMat);
-    addBox(-2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
-    addBox(2.2, CONCOURSE_Y + 1.35, -23.9, 0.12, 2.7, 0.14, stainlessMat);
-    addBox(0, CONCOURSE_Y + 2.72, -23.9, 4.52, 0.14, 0.14, stainlessMat);
-    addHangingSign(0, CONCOURSE_Y + 2.9, -22.2, 2.0, 0.48, CONCOURSE_CEILING_Y - 0.3, cikisSignMat, cikisSignMat, 0);
-    addGreenExitSign(0, CONCOURSE_Y + 2.92, -23.15, CONCOURSE_CEILING_Y - 0.3, 0);
-
-    // Concourse & stairwell top exposed dark ceiling plenum + open metal grid + white LEDs + accent/red panels
-    const concourseGridY = CONCOURSE_CEILING_Y - 0.32; // 8.08m
-    addBox(0, CONCOURSE_CEILING_Y + 0.14, -9.25, 15.4, 0.24, 30.0, darkCeilingMat);
-
-    const dummy = new THREE.Object3D();
-
-    // Longitudinal dark grid beams across full concourse & stairwell top (7 beams)
-    const concourseLongXs = [-6, -4, -2, 0, 2, 4, 6];
-    const concourseLongBeams = new THREE.InstancedMesh(
-      trackGeo(new THREE.BoxGeometry(0.1, 0.14, 29.6)),
-      gridMetalMat,
-      concourseLongXs.length,
-    );
-    concourseLongXs.forEach((bx, i) => {
-      dummy.position.set(bx, concourseGridY, -9.25);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      concourseLongBeams.setMatrixAt(i, dummy.matrix);
-    });
-    concourseLongBeams.instanceMatrix.needsUpdate = true;
-    root.add(concourseLongBeams);
-
-    // Cross dark grid beams across full concourse & stairwell top (10 beams)
-    const concourseCrossZs: number[] = [];
-    for (let z = -22.5; z <= 4.6; z += 3.0) {
-      concourseCrossZs.push(z);
-    }
-    const concourseCrossBeams = new THREE.InstancedMesh(
-      trackGeo(new THREE.BoxGeometry(15.0, 0.12, 0.1)),
-      gridMetalMat,
-      concourseCrossZs.length,
-    );
-    concourseCrossZs.forEach((bz, i) => {
-      dummy.position.set(0, concourseGridY, bz);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      concourseCrossBeams.setMatrixAt(i, dummy.matrix);
-    });
-    concourseCrossBeams.instanceMatrix.needsUpdate = true;
-    root.add(concourseCrossBeams);
-
-    // Concourse & stairwell top square white recessed LEDs + accentColor + red acoustic panels
-    const concourseLedCoords: Array<[number, number]> = [];
-    const concourseAccentCoords: Array<[number, number]> = [];
-    const concourseRedCoords: Array<[number, number]> = [];
-
-    for (let zi = 0; zi < 9; zi++) {
-      const z = -21.0 + zi * 3.0;
-      const overStairwell = z >= STAIR_TOP_Z - 0.5 && z <= CUTOUT_END_Z + 0.5;
-      for (const x of [-5.0, -1.0, 1.0, 5.0]) {
-        const cellHash = Math.abs(Math.round(z * 1.7 + x * 2.3));
-        if (overStairwell && Math.abs(x) <= 1.2) {
-          // Dense glowing white LEDs & signature accent/red acoustic panels directly visible above the stairwell
-          if (zi % 2 === 0) {
+      for (let zi = 0; zi < 9; zi++) {
+        const z = -21.0 + zi * 3.0;
+        const overStairwell = z >= STAIR_TOP_Z - 0.5 && z <= CUTOUT_END_Z + 0.5;
+        for (const x of [-5.0, -1.0, 1.0, 5.0]) {
+          const cellHash = Math.abs(Math.round(z * 1.7 + x * 2.3));
+          if (overStairwell && Math.abs(x) <= 1.2) {
+            if (zi % 2 === 0) {
+              concourseLedCoords.push([x, z]);
+            } else if (x < 0) {
+              concourseAccentCoords.push([x, z]);
+            } else {
+              concourseRedCoords.push([x, z]);
+            }
+          } else if (Math.abs(x) > 3.5 && zi % 2 === 0) {
             concourseLedCoords.push([x, z]);
-          } else if (x < 0) {
+          } else if (Math.abs(x) <= 1.5 && zi % 2 === 1) {
+            concourseLedCoords.push([x, z]);
+          } else if (cellHash % 3 === 0) {
             concourseAccentCoords.push([x, z]);
-          } else {
+          } else if (cellHash % 4 === 0) {
             concourseRedCoords.push([x, z]);
           }
-        } else if (Math.abs(x) > 3.5 && zi % 2 === 0) {
-          concourseLedCoords.push([x, z]);
-        } else if (Math.abs(x) <= 1.5 && zi % 2 === 1) {
-          concourseLedCoords.push([x, z]);
-        } else if (cellHash % 3 === 0) {
-          concourseAccentCoords.push([x, z]);
-        } else if (cellHash % 4 === 0) {
-          concourseRedCoords.push([x, z]);
         }
       }
-    }
-    // Center row bright LEDs directly over main turnstile axis & stairwell shaft centerline
-    for (const z of [-19.5, -13.5, -6.5, -2.5, 1.5]) {
-      concourseLedCoords.push([z >= STAIR_TOP_Z ? shaftMidX : 0, z]);
-    }
+      for (const z of [-19.5, -13.5, -6.5, -2.5, 1.5]) {
+        concourseLedCoords.push([z >= STAIR_TOP_Z ? shaftMidX : 0, z]);
+      }
 
-    const concourseLeds = new THREE.InstancedMesh(
-      trackGeo(new THREE.BoxGeometry(1.15, 0.05, 1.15)),
-      ledEmissiveMat,
-      concourseLedCoords.length,
-    );
-    concourseLedCoords.forEach(([x, z], i) => {
-      dummy.position.set(x, concourseGridY - 0.04, z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      concourseLeds.setMatrixAt(i, dummy.matrix);
-    });
-    concourseLeds.instanceMatrix.needsUpdate = true;
-    root.add(concourseLeds);
-
-    if (concourseAccentCoords.length > 0) {
-      const concourseAccentPanels = new THREE.InstancedMesh(
-        trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
-        accentPanelMat,
-        concourseAccentCoords.length,
+      const concourseLeds = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(1.15, 0.05, 1.15)),
+        ledEmissiveMat,
+        concourseLedCoords.length,
       );
-      concourseAccentCoords.forEach(([x, z], i) => {
-        dummy.position.set(x, concourseGridY + 0.09, z);
+      concourseLedCoords.forEach(([x, z], i) => {
+        dummy.position.set(x, concourseGridY - 0.04, z);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        concourseAccentPanels.setMatrixAt(i, dummy.matrix);
+        concourseLeds.setMatrixAt(i, dummy.matrix);
       });
-      concourseAccentPanels.instanceMatrix.needsUpdate = true;
-      root.add(concourseAccentPanels);
-    }
+      concourseLeds.instanceMatrix.needsUpdate = true;
+      root.add(concourseLeds);
 
-    if (concourseRedCoords.length > 0) {
-      const concourseRedPanels = new THREE.InstancedMesh(
-        trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
-        redAcousticMat,
-        concourseRedCoords.length,
+      if (concourseAccentCoords.length > 0) {
+        const concourseAccentPanels = new THREE.InstancedMesh(
+          trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
+          accentPanelMat,
+          concourseAccentCoords.length,
+        );
+        concourseAccentCoords.forEach(([x, z], i) => {
+          dummy.position.set(x, concourseGridY + 0.09, z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          concourseAccentPanels.setMatrixAt(i, dummy.matrix);
+        });
+        concourseAccentPanels.instanceMatrix.needsUpdate = true;
+        root.add(concourseAccentPanels);
+      }
+
+      if (concourseRedCoords.length > 0) {
+        const concourseRedPanels = new THREE.InstancedMesh(
+          trackGeo(new THREE.BoxGeometry(1.8, 0.06, 2.5)),
+          redAcousticMat,
+          concourseRedCoords.length,
+        );
+        concourseRedCoords.forEach(([x, z], i) => {
+          dummy.position.set(x, concourseGridY + 0.11, z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          concourseRedPanels.setMatrixAt(i, dummy.matrix);
+        });
+        concourseRedPanels.instanceMatrix.needsUpdate = true;
+        root.add(concourseRedPanels);
+      }
+
+      // Concourse ribbed yellow tactile guidance path from spawn through center turnstile to stairs
+      addBox(0, CONCOURSE_Y + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
+      addBox(0, CONCOURSE_Y + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
+      if (Math.abs(shaftMidX) > 0.05) {
+        addBox(
+          shaftMidX / 2,
+          CONCOURSE_Y + 0.006,
+          -8.55,
+          Math.abs(shaftMidX) + 0.48,
+          0.012,
+          0.48,
+          tactileCrossMat,
+        );
+      }
+
+      // Concourse hanging signs: M7 Station Name, Peronlar, Çıkış 1/2 & Transfer boards (official Metrobüs logo at Mecidiyeköy)
+      addHangingSign(0, CONCOURSE_Y + 2.55, -17.4, 2.7, 0.62, concourseGridY, stationSignMat, stationSignMat, Math.PI);
+      addHangingSign(0, CONCOURSE_Y + 2.55, -12.2, 2.5, 0.58, concourseGridY, peronlarSignMat, exitDirHangingMat, Math.PI);
+      if (transferSignMat) {
+        addHangingSign(3.6, CONCOURSE_Y + 2.55, -12.2, 2.5, 0.58, concourseGridY, transferSignMat, transferSignMat, Math.PI);
+      }
+      addHangingSign(
+        shaftMidX,
+        CONCOURSE_Y + 2.55,
+        -8.6,
+        2.6,
+        0.58,
+        concourseGridY,
+        peronlarSignMat,
+        exitDirHangingMat,
+        Math.PI,
       );
-      concourseRedCoords.forEach(([x, z], i) => {
-        dummy.position.set(x, concourseGridY + 0.11, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        concourseRedPanels.setMatrixAt(i, dummy.matrix);
-      });
-      concourseRedPanels.instanceMatrix.needsUpdate = true;
-      root.add(concourseRedPanels);
-    }
+      addGreenExitSign(shaftMidX, CONCOURSE_Y + 2.74, -9.4, concourseGridY, 0);
 
-    // Concourse ribbed yellow tactile guidance path from spawn through center turnstile to stairs
-    addBox(0, CONCOURSE_Y + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
-    addBox(0, CONCOURSE_Y + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
-    if (Math.abs(shaftMidX) > 0.05) {
-      addBox(
-        shaftMidX / 2,
-        CONCOURSE_Y + 0.006,
-        -8.55,
-        Math.abs(shaftMidX) + 0.48,
-        0.012,
-        0.48,
-        tactileCrossMat,
-      );
-    }
+      buildTurnstileRow(CONCOURSE_Y, concourseMinX, concourseMaxX);
 
-    // Concourse hanging signs: M7 Station Name & Peronlar ahead of turnstiles, direction & exit signs past turnstiles
-    addHangingSign(0, CONCOURSE_Y + 2.55, -17.4, 2.7, 0.62, concourseGridY, stationSignMat, stationSignMat, Math.PI);
-    addHangingSign(0, CONCOURSE_Y + 2.55, -12.2, 2.5, 0.58, concourseGridY, peronlarSignMat, cikisSignMat, Math.PI);
-    addHangingSign(
-      shaftMidX,
-      CONCOURSE_Y + 2.55,
-      -8.6,
-      2.6,
-      0.58,
-      concourseGridY,
-      peronlarSignMat,
-      cikisSignMat,
-      Math.PI,
-    );
-    addGreenExitSign(shaftMidX, CONCOURSE_Y + 2.74, -9.4, concourseGridY, 0);
-
-    // --- 5 Modern Stainless-Steel Metro Turnstiles at Z = -15.0 ---
-    const cabinetXs = [-3.0, -1.8, -0.6, 0.6, 1.8, 3.0];
-    const aisleXs = [-2.4, -1.2, 0.0, 1.2, 2.4];
-
-    for (const cx of cabinetXs) {
-      // Main stainless-steel turnstile cabinet
-      addBox(cx, CONCOURSE_Y + 0.5, TURNSTILE_Z, 0.26, 1.0, 1.36, stainlessMat, true, true, true);
-      // Dark plinth contact trim at floor base
-      addBox(cx, CONCOURSE_Y + 0.03, TURNSTILE_Z, 0.28, 0.06, 1.4, skirtingTrimMat);
-      // Black granite top deck
-      addBox(cx, CONCOURSE_Y + 1.02, TURNSTILE_Z, 0.27, 0.04, 1.32, blackGraniteMat);
-      // Angled front trim cap
-      addBox(cx, CONCOURSE_Y + 0.5, TURNSTILE_Z - 0.69, 0.24, 0.92, 0.05, darkSteelMat);
-      addBox(cx, CONCOURSE_Y + 0.5, TURNSTILE_Z + 0.69, 0.24, 0.92, 0.05, darkSteelMat);
-    }
-
-    // Side glass barriers closing the rest of the concourse width
-    const leftBarrierW = Math.abs(concourseMinX - -3.13);
-    addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 0.62, TURNSTILE_Z, leftBarrierW, 1.24, 0.06, barrierGlassMat);
-    addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 1.25, TURNSTILE_Z, leftBarrierW, 0.06, 0.08, stainlessMat);
-    addBox((concourseMinX + -3.13) / 2, CONCOURSE_Y + 0.05, TURNSTILE_Z, leftBarrierW, 0.1, 0.09, skirtingTrimMat);
-    player.addWallCollider({
-      minX: concourseMinX,
-      maxX: -3.13,
-      minY: CONCOURSE_Y,
-      maxY: CONCOURSE_Y + 2.5,
-      minZ: TURNSTILE_Z - 0.18,
-      maxZ: TURNSTILE_Z + 0.18,
-    });
-
-    const rightBarrierW = Math.abs(concourseMaxX - 3.13);
-    addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 0.62, TURNSTILE_Z, rightBarrierW, 1.24, 0.06, barrierGlassMat);
-    addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 1.25, TURNSTILE_Z, rightBarrierW, 0.06, 0.08, stainlessMat);
-    addBox((3.13 + concourseMaxX) / 2, CONCOURSE_Y + 0.05, TURNSTILE_Z, rightBarrierW, 0.1, 0.09, skirtingTrimMat);
-    player.addWallCollider({
-      minX: 3.13,
-      maxX: concourseMaxX,
-      minY: CONCOURSE_Y,
-      maxY: CONCOURSE_Y + 2.5,
-      minZ: TURNSTILE_Z - 0.18,
-      maxZ: TURNSTILE_Z + 0.18,
-    });
-
-    const flapGeo = trackGeo(new THREE.BoxGeometry(0.44, 0.72, 0.03));
-    const readerPadGeo = trackGeo(new THREE.PlaneGeometry(0.18, 0.18));
-    const hitBoxMat = trackMat(new THREE.MeshBasicMaterial({ visible: false }));
-    const hitBoxGeo = trackGeo(new THREE.BoxGeometry(0.92, 1.5, 0.65));
-
-    for (let i = 0; i < aisleXs.length; i++) {
-      const ax = aisleXs[i];
-      const rightCabX = cabinetXs[i + 1];
-
-      // Twin glass barrier flaps inside aisle
-      const leftFlap = new THREE.Mesh(flapGeo, flapGlassMat);
-      leftFlap.position.set(ax - 0.23, CONCOURSE_Y + 0.56, TURNSTILE_Z);
-      root.add(leftFlap);
-
-      const rightFlap = new THREE.Mesh(flapGeo, flapGlassMat);
-      rightFlap.position.set(ax + 0.23, CONCOURSE_Y + 0.56, TURNSTILE_Z);
-      root.add(rightFlap);
-
-      // Illuminated Istanbulkart reader pad + status bar on right-hand cabinet
-      const readerGlowMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: this.sharedReaderTex,
-          emissive: '#1E88E5',
-          emissiveIntensity: 0.65,
-          roughness: 0.25,
-          metalness: 0.1,
-        }),
-      );
-      const statusMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          color: '#1A2B5C',
-          emissive: '#2AA4F4',
-          emissiveIntensity: 1.2,
-          roughness: 0.25,
-        }),
-      );
-
-      const interactGroup = new THREE.Group();
-      root.add(interactGroup);
-
-      const readerPad = new THREE.Mesh(readerPadGeo, readerGlowMat);
-      readerPad.position.set(rightCabX, CONCOURSE_Y + 1.046, TURNSTILE_Z - 0.45);
-      readerPad.rotation.x = -Math.PI / 2 + 0.18;
-      interactGroup.add(readerPad);
-
-      const statusBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.05, 0.04)), statusMat);
-      statusBar.position.set(rightCabX, CONCOURSE_Y + 0.9, TURNSTILE_Z - 0.72);
-      interactGroup.add(statusBar);
-
-      // Ergonomic invisible raycast target covering the aisle entry so looking ahead at eye height triggers easily
-      const hitBox = new THREE.Mesh(hitBoxGeo, hitBoxMat);
-      hitBox.position.set(ax, CONCOURSE_Y + 1.2, TURNSTILE_Z - 0.45);
-      interactGroup.add(hitBox);
-
-      const gateCollider: WallCollider = {
-        minX: ax - 0.46,
-        maxX: ax + 0.46,
-        minY: CONCOURSE_Y,
-        maxY: CONCOURSE_Y + 1.6,
-        minZ: TURNSTILE_Z - 0.16,
-        maxZ: TURNSTILE_Z + 0.16,
-      };
-      player.addWallCollider(gateCollider);
-
-      const gateState: TurnstileGateState = {
-        aisleX: ax,
-        gateZ: TURNSTILE_Z,
-        collider: gateCollider,
-        colliderActive: true,
-        openTimer: 0,
-        openProgress: 0,
-        leftFlap,
-        rightFlap,
-        statusMat,
-        readerGlowMat,
-      };
-      turnstiles.push(gateState);
-
-      interaction.register({
-        object: interactGroup,
-        label: 'İstanbulkart Okut',
-        onInteract: () => {
-          gateState.openTimer = 6.0;
-          if (gateState.colliderActive) {
-            player.removeWallCollider(gateState.collider);
-            gateState.colliderActive = false;
-          }
-          gateState.statusMat.emissive.set('#18D26E');
-          gateState.statusMat.emissiveIntensity = 2.0;
-          gateState.readerGlowMat.emissive.set('#18D26E');
-          gateState.readerGlowMat.emissiveIntensity = 1.4;
-          onTurnstileScan?.();
-        },
-      });
-    }
-
-    // Concourse glass balustrades & stainless stanchions around stairwell opening [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
-    const cutoutLen = CUTOUT_END_Z - STAIR_TOP_Z;
-    const cutoutMidZ = (STAIR_TOP_Z + CUTOUT_END_Z) / 2;
-    const shaftW = shaftMaxX - shaftMinX;
+      // Concourse glass balustrades & stainless stanchions around stairwell opening [shaftMinX..shaftMaxX] x [STAIR_TOP_Z..CUTOUT_END_Z]
+      const cutoutLen = CUTOUT_END_Z - STAIR_TOP_Z;
+      const cutoutMidZ = (STAIR_TOP_Z + CUTOUT_END_Z) / 2;
 
     // West & East glass balustrades + stainless base shoes + tubular top handrails
     for (const gx of [shaftMinX - 0.06, shaftMaxX + 0.06]) {
@@ -1563,19 +1672,373 @@ export class StationBuilder {
     addBox(stairLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
     addBox(escLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
 
-    // Glowing green "Çıkış" exit sign + M7 pink-bordered wayfinding "Çıkış" sign hanging beneath bulkhead
-    addGreenExitSign(shaftMidX, 3.24, bulkheadEndZ + 0.18, bulkheadBottomY + 0.25, 0);
-    addHangingSign(
-      shaftMidX,
-      2.82,
-      bulkheadEndZ - 0.28,
-      2.1,
-      0.46,
-      bulkheadBottomY,
-      cikisSignMat,
-      peronlarSignMat,
-      0,
-    );
+      // Glowing green "Çıkış" exit sign + M7 pink-bordered exit directory hanging beneath bulkhead
+      addGreenExitSign(shaftMidX, 3.24, bulkheadEndZ + 0.18, bulkheadBottomY + 0.25, 0);
+      addHangingSign(
+        shaftMidX,
+        2.82,
+        bulkheadEndZ - 0.28,
+        2.3,
+        0.66,
+        bulkheadBottomY,
+        exitDirHangingMat,
+        peronlarSignMat,
+        0,
+      );
+    } else {
+      // =======================================================================
+      // VIADUCT GROUND ENTRANCE CONCOURSE (y = -5.0m .. -1.42m, refs/orig.jpg)
+      // + ASCENDING STAIRCASE & ESCALATOR UP TO ELEVATED PLATFORM (y = 0.0m)
+      // =======================================================================
+      const vConcourseY = VIADUCT_CONCOURSE_Y;
+      const vCeilY = VIADUCT_CONCOURSE_CEILING_Y;
+      const vConcourseH = vCeilY - vConcourseY; // 3.58m
+      const vMidY = vConcourseY + vConcourseH / 2;
+      const vConcourseEndZ = -7.8;
+      const vConcourseLen = vConcourseEndZ - concourseMinZ; // 16.2m
+      const vConcourseMidZ = (concourseMinZ + vConcourseEndZ) / 2;
+
+      const viaductConcreteMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#A7ADB6',
+          roughness: 0.78,
+          metalness: 0.06,
+          envMapIntensity: 0.85,
+        }),
+      );
+
+      const mosaicTex = this.signage.createConcourseMosaicTexture(station.accentColor);
+      textureDisposers.push(() => mosaicTex.dispose());
+      const concourseMosaicMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: mosaicTex,
+          roughness: 0.42,
+          metalness: 0.14,
+          envMapIntensity: 0.9,
+        }),
+      );
+
+      const portalBanner = this.signage.createViaductPortalTexture(station);
+      textureDisposers.push(portalBanner.dispose);
+      const portalBannerMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: portalBanner.texture,
+          roughness: 0.36,
+          metalness: 0.08,
+        }),
+      );
+
+      // Continuous ground concourse granite floor slab (y = -5.0)
+      addBox(0, vConcourseY - slabThickness / 2, vConcourseMidZ, 15.0, slabThickness, vConcourseLen, concourseFloorMat, false, false, true);
+      player.addWalkableSurface({
+        minX: concourseMinX,
+        maxX: concourseMaxX,
+        minZ: concourseMinZ,
+        maxZ: vConcourseEndZ,
+        minHeight: vConcourseY,
+        maxHeight: vConcourseY,
+        rampAxis: 'none',
+      });
+
+      // Concourse ceiling (underside of viaduct box-girder, stops cleanly before stairwell cutout at z = -8.4)
+      const vCeilSpan = -8.4 - concourseMinZ;
+      addBox(0, vCeilY + 0.08, (concourseMinZ + -8.4) / 2, 15.4, 0.18, vCeilSpan, viaductConcreteMat);
+      for (const lz of [-21.5, -17.5, -13.5, -9.8]) {
+        addBox(-4.2, vCeilY - 0.02, lz, 2.2, 0.04, 0.28, ledEmissiveMat);
+        addBox(0, vCeilY - 0.02, lz, 2.2, 0.04, 0.28, ledEmissiveMat);
+        addBox(4.2, vCeilY - 0.02, lz, 2.2, 0.04, 0.28, ledEmissiveMat);
+      }
+
+      // West & East architectural concrete viaduct concourse walls + skirting
+      addBox(concourseMinX - 0.15, vMidY, vConcourseMidZ, 0.3, vConcourseH, vConcourseLen + 0.4, wallPanelMat, true);
+      addBox(concourseMaxX + 0.15, vMidY, vConcourseMidZ, 0.3, vConcourseH, vConcourseLen + 0.4, wallPanelMat, true);
+      addBox(concourseMinX + 0.02, vConcourseY + 0.06, vConcourseMidZ, 0.04, 0.12, vConcourseLen, skirtingTrimMat);
+      addBox(concourseMaxX - 0.02, vConcourseY + 0.06, vConcourseMidZ, 0.04, 0.12, vConcourseLen, skirtingTrimMat);
+
+      // North street entrance portal wall (z = -24.0) matching refs/orig.jpg concrete piers + arched white station header
+      addBox(-6.05, vMidY, concourseMinZ - 0.15, 2.9, vConcourseH, 0.38, viaductConcreteMat, true);
+      addBox(6.05, vMidY, concourseMinZ - 0.15, 2.9, vConcourseH, 0.38, viaductConcreteMat, true);
+      // Clear daylight entrance glass bay
+      addBox(0, vConcourseY + 1.25, concourseMinZ - 0.05, 9.2, 2.5, 0.08, barrierGlassMat, true);
+      addBox(-4.6, vConcourseY + 1.25, concourseMinZ - 0.02, 0.12, 2.5, 0.14, stainlessMat);
+      addBox(4.6, vConcourseY + 1.25, concourseMinZ - 0.02, 0.12, 2.5, 0.14, stainlessMat);
+      // Arched off-white viaduct entrance fascia ("M7 ALİBEYKÖY İSTASYONU / M7 KAĞITHANE İSTASYONU · 2020 · GİRİŞ 1")
+      const portalPanel = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(9.2, 1.16)),
+        portalBannerMat,
+      );
+      portalPanel.position.set(0, vConcourseY + 2.98, concourseMinZ + 0.04);
+      root.add(portalPanel);
+
+      // Wall-mounted Çıkış 1 / Çıkış 2 directory plaque on west concourse wall
+      const vExitPlaque = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(1.45, 0.96)),
+        exitDirWallMat,
+      );
+      vExitPlaque.position.set(concourseMinX + 0.04, vConcourseY + 1.65, -18.2);
+      vExitPlaque.rotation.y = Math.PI / 2;
+      root.add(vExitPlaque);
+
+      // South colorful mosaic feature wall (yellow/orange/gray/charcoal panels from refs/orig.jpg) flanking escalator bay
+      const flankW = shaftMinX - concourseMinX; // 5.5m
+      addBox(concourseMinX + flankW / 2, vMidY, vConcourseEndZ + 0.15, flankW, vConcourseH, 0.3, concourseMosaicMat, true);
+      addBox(shaftMaxX + flankW / 2, vMidY, vConcourseEndZ + 0.15, flankW, vConcourseH, 0.3, concourseMosaicMat, true);
+      // Viaduct concrete portal lintel framing top of stair bay
+      addBox(0, vCeilY - 0.12, vConcourseEndZ + 0.15, 15.2, 0.24, 0.34, viaductConcreteMat);
+
+      // Tactile yellow path from spawn straight through center turnstile to foot of ascending stairs
+      addBox(0, vConcourseY + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
+      addBox(0, vConcourseY + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
+
+      // Overhead live LED departure display & wayfinding signs right above turnstiles (matches refs/orig.jpg!)
+      addLiveLedScreen(0, vConcourseY + 2.74, -14.8, vCeilY, 'MAHMUTBEY', 'Mahmutbey');
+      addHangingSign(-3.3, vConcourseY + 2.74, -14.8, 2.35, 0.56, vCeilY, peronlarSignMat, exitDirHangingMat, Math.PI);
+      addHangingSign(3.3, vConcourseY + 2.74, -14.8, 2.35, 0.62, vCeilY, exitDirHangingMat, peronlarSignMat, Math.PI);
+      addHangingSign(0, vConcourseY + 2.66, -21.8, 2.6, 0.78, vCeilY, exitDirHangingMat, exitDirHangingMat, 0);
+      addGreenExitSign(0, vConcourseY + 3.12, -23.0, vCeilY, 0);
+
+      // 5 interactive stainless-steel turnstiles at ground concourse level (y = -5.0)
+      buildTurnstileRow(vConcourseY, concourseMinX, concourseMaxX);
+
+      // --- Ascending Staircase + Stationary Escalator (z = -8.0 at y = -5.0 -> z = +2.0 at y = 0.0) ---
+      const vStairStartZ = STAIR_TOP_Z; // -8.0 (bottom at y = -5.0)
+      const vStairEndZ = STAIR_BOTTOM_Z; // +2.0 (top at y = 0.0)
+      const vStairRun = vStairEndZ - vStairStartZ; // 10.0m
+      const vRiseTotal = Math.abs(vConcourseY); // 5.0m
+      const vStepCount = 28;
+      const vStepDepth = vStairRun / vStepCount;
+      const vStepRise = vRiseTotal / vStepCount;
+      const vLaneHalfW = (shaftMaxX - shaftMinX - 0.24) / 2;
+      const vStairLaneX = shaftMinX + vLaneHalfW / 2;
+      const vEscLaneX = shaftMaxX - vLaneHalfW / 2;
+      const vStairMidZ = (vStairStartZ + vStairEndZ) / 2;
+      const vSlopeLen = Math.hypot(vStairRun, vRiseTotal);
+      const vSlopeAngle = Math.atan2(vRiseTotal, vStairRun);
+
+      // Smooth walkable ascending ramp (rampAxis 'z+' rises from -5.0 at minZ to 0.0 at maxZ)
+      player.addWalkableSurface({
+        minX: shaftMinX,
+        maxX: shaftMaxX,
+        minZ: vStairStartZ - 0.05,
+        maxZ: vStairEndZ + 0.05,
+        minHeight: vConcourseY,
+        maxHeight: 0.0,
+        rampAxis: 'z+',
+      });
+
+      const vStairStepMaterials = [
+        stairRiserMat,
+        stairRiserMat,
+        stairTreadMat,
+        stairRiserMat,
+        stairRiserMat,
+        stairRiserMat,
+      ];
+      const vStairSteps = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(vLaneHalfW, vStepRise, vStepDepth + 0.02)),
+        vStairStepMaterials,
+        vStepCount,
+      );
+      const vStairNosings = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(vLaneHalfW - 0.02, 0.016, 0.032)),
+        darkSteelMat,
+        vStepCount,
+      );
+
+      const vEscStepMaterials = [
+        escStepRiserMat,
+        escStepRiserMat,
+        escStepTopMat,
+        escStepRiserMat,
+        escStepRiserMat,
+        escStepRiserMat,
+      ];
+      const vEscSteps = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(vLaneHalfW - 0.14, vStepRise, vStepDepth + 0.02)),
+        vEscStepMaterials,
+        vStepCount,
+      );
+      const vEscYellowEdges = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(vLaneHalfW - 0.15, 0.015, 0.028)),
+        escYellowTrimMat,
+        vStepCount,
+      );
+
+      for (let s = 0; s < vStepCount; s++) {
+        const topY = vConcourseY + (s + 1) * vStepRise;
+        const zPos = vStairStartZ + (s + 0.5) * vStepDepth;
+        const backZ = zPos - vStepDepth / 2;
+
+        dummy.position.set(vStairLaneX, topY - vStepRise / 2, zPos);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        vStairSteps.setMatrixAt(s, dummy.matrix);
+
+        dummy.position.set(vStairLaneX, topY + 0.002, backZ + 0.012);
+        dummy.updateMatrix();
+        vStairNosings.setMatrixAt(s, dummy.matrix);
+
+        dummy.position.set(vEscLaneX, topY - vStepRise / 2, zPos);
+        dummy.updateMatrix();
+        vEscSteps.setMatrixAt(s, dummy.matrix);
+
+        dummy.position.set(vEscLaneX, topY + 0.003, backZ + 0.01);
+        dummy.updateMatrix();
+        vEscYellowEdges.setMatrixAt(s, dummy.matrix);
+      }
+      vStairSteps.instanceMatrix.needsUpdate = true;
+      vStairNosings.instanceMatrix.needsUpdate = true;
+      vEscSteps.instanceMatrix.needsUpdate = true;
+      vEscYellowEdges.instanceMatrix.needsUpdate = true;
+      root.add(vStairSteps, vStairNosings, vEscSteps, vEscYellowEdges);
+
+      // Solid inclined underside soffit slab & cheek walls enclosing shaft cleanly beneath elevated platform
+      const vUnderSlab = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(shaftW + 0.36, 0.45, vSlopeLen + 0.2)),
+        viaductConcreteMat,
+      );
+      vUnderSlab.position.set(shaftMidX, vConcourseY / 2 - 0.28, vStairMidZ);
+      vUnderSlab.rotation.x = -vSlopeAngle;
+      root.add(vUnderSlab);
+
+      addBox(shaftMinX - 0.12, vConcourseY / 2, vStairMidZ, 0.24, vRiseTotal, vStairRun + 0.6, bulkheadCladdingMat);
+      addBox(shaftMaxX + 0.12, vConcourseY / 2, vStairMidZ, 0.24, vRiseTotal, vStairRun + 0.6, bulkheadCladdingMat);
+
+      // Ascending staircase stainless handrails & stanchions
+      const vStairRailXs = [shaftMinX + 0.09, shaftMidX - 0.15];
+      const vStairRailGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.024, vSlopeLen + 0.08, 10));
+      const vStairReturnGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.024, 0.36, 10));
+      const vPostCoords: Array<[number, number, number]> = [];
+      for (const rx of vStairRailXs) {
+        const rail = new THREE.Mesh(vStairRailGeo, stainlessMat);
+        rail.position.set(rx, vConcourseY / 2 + 0.92, vStairMidZ);
+        rail.rotation.x = Math.PI / 2 - vSlopeAngle;
+        root.add(rail);
+
+        const botRet = new THREE.Mesh(vStairReturnGeo, stainlessMat);
+        botRet.position.set(rx, vConcourseY + 0.92, vStairStartZ - 0.18);
+        botRet.rotation.x = Math.PI / 2;
+        root.add(botRet);
+
+        const topRet = new THREE.Mesh(vStairReturnGeo, stainlessMat);
+        topRet.position.set(rx, 0.92, vStairEndZ + 0.18);
+        topRet.rotation.x = Math.PI / 2;
+        root.add(topRet);
+
+        for (const pz of [-8.34, -6.5, -4.75, -3.0, -1.25, 0.5, 2.34]) {
+          const clampedZ = Math.max(vStairStartZ, Math.min(vStairEndZ, pz));
+          const baseY = vConcourseY + vRiseTotal * ((clampedZ - vStairStartZ) / vStairRun);
+          vPostCoords.push([rx, baseY + 0.46, pz]);
+        }
+      }
+      const vStairPosts = new THREE.InstancedMesh(
+        trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.92, 8)),
+        stainlessMat,
+        vPostCoords.length,
+      );
+      vPostCoords.forEach(([px, py, pz], i) => {
+        dummy.position.set(px, py, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        vStairPosts.setMatrixAt(i, dummy.matrix);
+      });
+      vStairPosts.instanceMatrix.needsUpdate = true;
+      root.add(vStairPosts);
+
+      // Center divider between ascending stairs & escalator
+      const vCenterCurb = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.14, 0.34, vSlopeLen + 0.2)),
+        bulkheadCladdingMat,
+      );
+      vCenterCurb.position.set(shaftMidX - 0.03, vConcourseY / 2 + 0.16, vStairMidZ);
+      vCenterCurb.rotation.x = -vSlopeAngle;
+      root.add(vCenterCurb);
+
+      // Ascending escalator balustrades, glass, rubber handrails & rounded drum newels
+      const vDrumGeo = trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 0.14, 16));
+      const vArcGeo = trackGeo(new THREE.TorusGeometry(0.44, 0.042, 8, 16, Math.PI));
+      for (const bx of [shaftMidX + 0.12, shaftMaxX - 0.09]) {
+        const skirt = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.14, 0.36, vSlopeLen + 0.52)),
+          stainlessMat,
+        );
+        skirt.position.set(bx, vConcourseY / 2 + 0.16, vStairMidZ);
+        skirt.rotation.x = -vSlopeAngle;
+        root.add(skirt);
+
+        const glassPanel = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.032, 0.58, vSlopeLen + 0.38)),
+          barrierGlassMat,
+        );
+        glassPanel.position.set(bx, vConcourseY / 2 + 0.63, vStairMidZ);
+        glassPanel.rotation.x = -vSlopeAngle;
+        root.add(glassPanel);
+
+        const rail = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.092, 0.055, vSlopeLen + 0.52)),
+          rubberMat,
+        );
+        rail.position.set(bx, vConcourseY / 2 + 0.96, vStairMidZ);
+        rail.rotation.x = -vSlopeAngle;
+        root.add(rail);
+
+        for (const isTop of [false, true]) {
+          const baseY = isTop ? 0.0 : vConcourseY;
+          const dirSign = isTop ? 1 : -1;
+          const landingZ = isTop ? vStairEndZ : vStairStartZ;
+          const noseZ = landingZ + dirSign * 0.64;
+
+          addBox(bx, baseY + 0.18, landingZ + dirSign * 0.34, 0.14, 0.36, 0.64, stainlessMat);
+          addBox(bx, baseY + 0.64, landingZ + dirSign * 0.34, 0.032, 0.56, 0.6, barrierGlassMat);
+          addBox(bx, baseY + 0.96, landingZ + dirSign * 0.36, 0.092, 0.055, 0.66, rubberMat);
+
+          const drum = new THREE.Mesh(vDrumGeo, stainlessMat);
+          drum.rotation.z = Math.PI / 2;
+          drum.position.set(bx, baseY + 0.52, noseZ);
+          root.add(drum);
+
+          const noseWrapGroup = new THREE.Group();
+          noseWrapGroup.position.set(bx, baseY + 0.52, noseZ);
+          noseWrapGroup.rotation.y = isTop ? -Math.PI / 2 : Math.PI / 2;
+          const arcMesh = new THREE.Mesh(vArcGeo, rubberMat);
+          arcMesh.rotation.z = -Math.PI / 2;
+          noseWrapGroup.add(arcMesh);
+          root.add(noseWrapGroup);
+        }
+      }
+
+      // Tactile yellow comb plates at bottom & top of ascending escalator
+      addBox(vEscLaneX, vConcourseY + 0.008, vStairStartZ - 0.24, vLaneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+      addBox(vEscLaneX, 0.008, vStairEndZ + 0.24, vLaneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+
+      // Stairwell cheek & center-divider colliders (covering concourse -5.0 through platform guardrail +1.35)
+      player.addWallCollider({
+        minX: shaftMinX - 0.24,
+        maxX: shaftMinX,
+        minY: vConcourseY,
+        maxY: 1.35,
+        minZ: -8.5,
+        maxZ: vStairEndZ + 0.15,
+      });
+      player.addWallCollider({
+        minX: shaftMaxX,
+        maxX: shaftMaxX + 0.24,
+        minY: vConcourseY,
+        maxY: 1.35,
+        minZ: -8.5,
+        maxZ: vStairEndZ + 0.15,
+      });
+      player.addWallCollider({
+        minX: shaftMidX - 0.12,
+        maxX: shaftMidX + 0.12,
+        minY: vConcourseY,
+        maxY: 1.2,
+        minZ: vStairStartZ + 0.15,
+        maxZ: vStairEndZ - 0.15,
+      });
+    }
 
     // =========================================================================
     // 3. FULL-HEIGHT PAKS (16 SYNCHRONIZED SLIDING DOUBLE-DOORS) & TRACK BED
@@ -1591,13 +2054,49 @@ export class StationBuilder {
       routeServiceLine: ServiceLine,
       routeHeaderOverride?: string,
     ): void => {
+      const paksWallGlassMat = isViaduct
+        ? trackMat(
+            new THREE.MeshPhysicalMaterial({
+              color: '#D6E8F5',
+              metalness: 0.04,
+              roughness: 0.05,
+              transparent: true,
+              opacity: 0.16,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.04,
+              envMapIntensity: 1.55,
+              depthWrite: false,
+            }),
+          )
+        : paksGlassMat;
+
+      const trackDeckMat = isViaduct
+        ? trackMat(
+            new THREE.MeshStandardMaterial({
+              color: '#9BA2AC',
+              roughness: 0.84,
+              metalness: 0.05,
+              envMapIntensity: 0.85,
+            }),
+          )
+        : concreteDarkMat;
+
       // Continuous upper brushed-aluminum PAKS fascia (y: 2.18..3.35)
       addBox(wallX, 2.76, 0, 0.18, 1.18, PLATFORM_LENGTH, aluminumMat);
-      // Dark floor contact-shadow kickplate trim & upper fascia ceiling reveal trim along full PAKS edge
+      // Dark floor contact-shadow kickplate trim & upper fascia reveal trim along full PAKS edge
       addBox(wallX + inwardSign * 0.085, 0.028, 0, 0.03, 0.056, PLATFORM_LENGTH, skirtingTrimMat);
       addBox(wallX + inwardSign * 0.09, 3.36, 0, 0.05, 0.05, PLATFORM_LENGTH, ceilingShadowTrimMat);
-      // Continuous linear white LED cove strip along top of PAKS
-      addBox(wallX + inwardSign * 0.11, 3.28, 0, 0.05, 0.06, PLATFORM_LENGTH, ledEmissiveMat);
+
+      if (isViaduct) {
+        // Horizontal louver ventilation band along top of viaduct PAKS fascia (refs/Alibeyköy_Metro_İstasyonu_M7_2024.jpg)
+        addBox(wallX + inwardSign * 0.095, 3.2, 0, 0.04, 0.24, PLATFORM_LENGTH, darkSteelMat);
+        for (const ly of [3.13, 3.2, 3.27]) {
+          addBox(wallX + inwardSign * 0.118, ly, 0, 0.015, 0.02, PLATFORM_LENGTH, aluminumMat);
+        }
+      } else {
+        // Continuous linear white LED cove strip along top of underground PAKS
+        addBox(wallX + inwardSign * 0.11, 3.28, 0, 0.05, 0.06, PLATFORM_LENGTH, ledEmissiveMat);
+      }
 
       // Fixed segments between doors & end caps
       const fixedSegments: Array<[number, number]> = [];
@@ -1616,7 +2115,7 @@ export class StationBuilder {
       // Instanced fixed glass panels + bottom aluminum kickplates + vertical mullions
       const fixedGlassMesh = new THREE.InstancedMesh(
         trackGeo(new THREE.BoxGeometry(0.04, DOOR_HEIGHT - 0.16, 1)),
-        paksGlassMat,
+        paksWallGlassMat,
         fixedSegments.length,
       );
       const kickPlateMesh = new THREE.InstancedMesh(
@@ -1626,7 +2125,7 @@ export class StationBuilder {
       );
       const mullionMesh = new THREE.InstancedMesh(
         trackGeo(new THREE.BoxGeometry(0.14, PAKS_TOTAL_HEIGHT, 0.1)),
-        aluminumMat,
+        isViaduct ? darkSteelMat : aluminumMat,
         doorCentersZ.length * 2 + 2,
       );
 
@@ -1683,8 +2182,8 @@ export class StationBuilder {
       const leafGlassGeo = trackGeo(new THREE.BoxGeometry(0.035, DOOR_HEIGHT - 0.12, DOOR_LEAF_WIDTH));
       const leafFrameGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.1, DOOR_LEAF_WIDTH));
 
-      const leftLeafGlass = new THREE.InstancedMesh(leafGlassGeo, paksGlassMat, doorCentersZ.length);
-      const rightLeafGlass = new THREE.InstancedMesh(leafGlassGeo, paksGlassMat, doorCentersZ.length);
+      const leftLeafGlass = new THREE.InstancedMesh(leafGlassGeo, paksWallGlassMat, doorCentersZ.length);
+      const rightLeafGlass = new THREE.InstancedMesh(leafGlassGeo, paksWallGlassMat, doorCentersZ.length);
       const leftLeafFrame = new THREE.InstancedMesh(leafFrameGeo, aluminumMat, doorCentersZ.length);
       const rightLeafFrame = new THREE.InstancedMesh(leafFrameGeo, aluminumMat, doorCentersZ.length);
       root.add(leftLeafGlass, rightLeafGlass, leftLeafFrame, rightLeafFrame);
@@ -1703,18 +2202,18 @@ export class StationBuilder {
         player.addWallCollider(dc);
       }
 
-      // PAKS door-top warning indicators (16 per wall)
+      // PAKS door-top warning indicators (16 per wall; red illuminated bar on viaduct stations)
       const indicatorMat = trackMat(
         new THREE.MeshStandardMaterial({
-          color: '#2A1A05',
-          emissive: '#FFB020',
-          emissiveIntensity: 0.05,
+          color: isViaduct ? '#4B0E16' : '#2A1A05',
+          emissive: isViaduct ? '#FF2B36' : '#FFB020',
+          emissiveIntensity: isViaduct ? 0.42 : 0.05,
           roughness: 0.35,
           metalness: 0.1,
         }),
       );
       const indicatorMesh = new THREE.InstancedMesh(
-        trackGeo(new THREE.BoxGeometry(0.03, 0.05, 0.5)),
+        trackGeo(new THREE.BoxGeometry(0.03, 0.055, isViaduct ? 0.62 : 0.5)),
         indicatorMat,
         doorCentersZ.length,
       );
@@ -1765,7 +2264,7 @@ export class StationBuilder {
       const routeBoards = new THREE.InstancedMesh(routePlaneGeo, routeMat, 8);
       for (let r = 0; r < 8; r++) {
         const dz = doorCentersZ[r * 2];
-        dummy.position.set(wallX + inwardSign * 0.1, 2.74, dz);
+        dummy.position.set(wallX + inwardSign * 0.1, isViaduct ? 2.68 : 2.74, dz);
         dummy.rotation.set(0, inwardSign > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -1787,17 +2286,23 @@ export class StationBuilder {
       decals.instanceMatrix.needsUpdate = true;
       root.add(decals);
 
-      // --- Recessed Track Bed & Underground Tunnel Portals Beyond PAKS Glass ---
+      // --- Recessed Track Bed & Tunnel Portal Transitions Beyond PAKS Glass ---
       const trackCenterX = wallX - inwardSign * TRACK_OFFSET_FROM_PAKS;
       const outerWallX = wallX - inwardSign * 4.25;
       const trackFloorY = -1.15;
       const trackSpanLen = STATION_PORTAL_Z * 2; // 93m
 
       // Pit floor slab & under-platform vertical concrete wall
-      addBox(trackCenterX, trackFloorY - 0.1, 0, 5.0, 0.2, trackSpanLen, concreteDarkMat);
-      addBox(wallX - inwardSign * 0.08, trackFloorY / 2, 0, 0.2, Math.abs(trackFloorY), PLATFORM_LENGTH + 1, concreteDarkMat);
-      // Dark outer tunnel retaining wall
-      addBox(outerWallX, 1.6, 0, 0.35, 5.8, trackSpanLen, concreteDarkMat);
+      addBox(trackCenterX, trackFloorY - 0.1, 0, 5.0, 0.2, trackSpanLen, trackDeckMat);
+      addBox(wallX - inwardSign * 0.08, trackFloorY / 2, 0, 0.2, Math.abs(trackFloorY), PLATFORM_LENGTH + 1, trackDeckMat);
+
+      if (isViaduct) {
+        // Low precast concrete viaduct edge girder curb (glass curtain wall rises openly above y = -0.20)
+        addBox(outerWallX, -0.72, 0, 0.38, 1.08, trackSpanLen, trackDeckMat);
+      } else {
+        // Dark underground outer tunnel retaining wall
+        addBox(outerWallX, 1.6, 0, 0.35, 5.8, trackSpanLen, concreteDarkMat);
+      }
 
       // Concrete sleepers (155 instanced sleepers from -46.2 to +46.2, step 0.6)
       const sleeperCount = 155;
@@ -1824,7 +2329,7 @@ export class StationBuilder {
 
       // Tunnel portal frame collars at both ends (open into continuous TunnelSystem)
       for (const endZ of [-STATION_PORTAL_Z, STATION_PORTAL_Z]) {
-        addBox(trackCenterX, 4.15, endZ, 4.2, 0.65, 0.5, concreteDarkMat);
+        addBox(trackCenterX, 4.15, endZ, 4.2, 0.65, 0.5, trackDeckMat);
       }
     };
 
@@ -1878,59 +2383,6 @@ export class StationBuilder {
       }
     };
 
-    // Helper for suspended Live LED Departure Screen (matches refs/m7yildiz.jpg)
-    const addLiveLedScreen = (
-      x: number,
-      y: number,
-      z: number,
-      ceilingY: number,
-      screenDir: MetroDirection,
-      destinationText: string,
-    ): void => {
-      const handle = this.signage.createLiveLedScreen(screenDir, destinationText);
-      ledScreens.push({ handle, dir: screenDir });
-      textureDisposers.push(handle.dispose);
-
-      const ledScreenMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: handle.texture,
-          emissiveMap: handle.texture,
-          emissive: '#FFFFFF',
-          emissiveIntensity: 0.82,
-          roughness: 0.2,
-          metalness: 0.05,
-        }),
-      );
-
-      const group = new THREE.Group();
-      group.position.set(x, y, z);
-
-      // Dark metallic bezel housing
-      const housing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.78, 0.52, 0.14)), darkSteelMat);
-      group.add(housing);
-
-      // Double-sided glowing LED faces (visible walking both directions along platform)
-      const faceGeo = trackGeo(new THREE.PlaneGeometry(1.68, 0.44));
-      const front = new THREE.Mesh(faceGeo, ledScreenMat);
-      front.position.z = 0.073;
-      group.add(front);
-
-      const back = new THREE.Mesh(faceGeo, ledScreenMat);
-      back.position.z = -0.073;
-      back.rotation.y = Math.PI;
-      group.add(back);
-
-      const rodLen = Math.max(0.25, ceilingY - (y + 0.26));
-      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, rodLen, 8));
-      for (const rx of [-0.62, 0.62]) {
-        const rod = new THREE.Mesh(rodGeo, stainlessMat);
-        rod.position.set(rx, 0.26 + rodLen / 2, 0);
-        group.add(rod);
-      }
-
-      root.add(group);
-    };
-
     // Helper for white dome CCTV cameras on drop poles (matches refs/m7yildiz.jpg & m7kazimkarabekir.jpg)
     const addCctvCameras = (positions: Array<[number, number, number]>, ceilingY: number): void => {
       const whitePlasticMat = trackMat(
@@ -1975,12 +2427,865 @@ export class StationBuilder {
     };
 
     // =========================================================================
-    // 4. PLATFORM ARCHITECTURE — LAYOUT A (ISLAND) vs LAYOUT B (SIDE_TUNNEL)
+    // 4. PLATFORM ARCHITECTURE — VIADUCT vs UNDERGROUND ISLAND vs SIDE_TUNNEL
     // =========================================================================
     let platformSafeXRange: [number, number];
 
-    if (isIsland) {
-      // --- LAYOUT A: ISLAND PLATFORM (92m x 11m, refs/m7kazimkarabekir.jpg) ---
+    if (isIsland && isViaduct) {
+      // --- DAYLIGHT VIADUCT ISLAND PLATFORM (Kağıthane & Alibeyköy, refs/*_2024.jpg) ---
+      platformSafeXRange = [-4.6, 4.6];
+
+      const viaductPlatformFloorMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: platformGranite.map,
+          roughnessMap: platformGranite.roughnessMap,
+          bumpMap: platformGranite.bumpMap,
+          bumpScale: 0.012,
+          color: '#DAE0E8',
+          roughness: 1.0,
+          metalness: 0.05,
+          envMapIntensity: 1.42,
+        }),
+      );
+
+      const steelStructureMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#D5DCE4',
+          roughness: 0.36,
+          metalness: 0.56,
+          envMapIntensity: 1.15,
+        }),
+      );
+
+      const roofCanopyMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#EEF2F7',
+          roughness: 0.5,
+          metalness: 0.24,
+          envMapIntensity: 1.05,
+        }),
+      );
+
+      const skylightGlassMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: '#E6F2FC',
+          emissive: '#CFE6FA',
+          emissiveIntensity: 0.22,
+          roughness: 0.14,
+          metalness: 0.02,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+        }),
+      );
+
+      const curtainGlassMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: '#D8EAF6',
+          metalness: 0.04,
+          roughness: 0.05,
+          transparent: true,
+          opacity: 0.14,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04,
+          envMapIntensity: 1.5,
+          depthWrite: false,
+        }),
+      );
+
+      const cableTrayMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#BCC4CE',
+          roughness: 0.4,
+          metalness: 0.72,
+          envMapIntensity: 1.15,
+        }),
+      );
+
+      const perfBandTex = this.sharedPerforatedMetal.clone();
+      perfBandTex.repeat.set(46, 2);
+      perfBandTex.needsUpdate = true;
+      textureDisposers.push(() => perfBandTex.dispose());
+      const perfBandMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: perfBandTex,
+          color: '#FFFFFF',
+          transparent: true,
+          alphaTest: 0.2,
+          roughness: 0.42,
+          metalness: 0.62,
+          side: THREE.DoubleSide,
+          envMapIntensity: 1.0,
+        }),
+      );
+
+      const perfEndTex = this.sharedPerforatedMetal.clone();
+      perfEndTex.repeat.set(6, 2);
+      perfEndTex.needsUpdate = true;
+      textureDisposers.push(() => perfEndTex.dispose());
+      const perfEndMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: perfEndTex,
+          color: '#FFFFFF',
+          transparent: true,
+          alphaTest: 0.2,
+          roughness: 0.42,
+          metalness: 0.62,
+          side: THREE.DoubleSide,
+        }),
+      );
+
+      const perfBenchTex = this.sharedPerforatedMetal.clone();
+      perfBenchTex.repeat.set(6, 3);
+      perfBenchTex.needsUpdate = true;
+      textureDisposers.push(() => perfBenchTex.dispose());
+      const perfBenchMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: perfBenchTex,
+          color: '#343B45',
+          roughness: 0.34,
+          metalness: 0.76,
+          envMapIntensity: 1.18,
+        }),
+      );
+
+      // Elevated platform floor slabs SPLIT cleanly around ascending stairwell cutout (x in [-2..2], z in [-8.4..+2.0])
+      const vCutMinX = shaftMinX;
+      const vCutMaxX = shaftMaxX;
+      const vCutMinZ = -8.4;
+      const vCutMaxZ = STAIR_BOTTOM_Z; // +2.0
+
+      const addViaductPlatformSlab = (x1: number, x2: number, z1: number, z2: number): void => {
+        const w = x2 - x1;
+        const d = z2 - z1;
+        if (w <= 0.05 || d <= 0.05) return;
+        addBox((x1 + x2) / 2, -0.15, (z1 + z2) / 2, w, 0.3, d, viaductPlatformFloorMat, false, false, true);
+        player.addWalkableSurface({
+          minX: x1,
+          maxX: x2,
+          minZ: z1,
+          maxZ: z2,
+          minHeight: 0,
+          maxHeight: 0,
+          rampAxis: 'none',
+        });
+      };
+
+      addViaductPlatformSlab(-5.5, 5.5, -PLATFORM_HALF_LEN, vCutMinZ); // North main platform
+      addViaductPlatformSlab(-5.5, 5.5, vCutMaxZ, PLATFORM_HALF_LEN); // South main platform
+      addViaductPlatformSlab(-5.5, vCutMinX, vCutMinZ, vCutMaxZ); // West walkway beside stairwell
+      addViaductPlatformSlab(vCutMaxX, 5.5, vCutMinZ, vCutMaxZ); // East walkway beside stairwell
+
+      // Stairwell opening perimeter rim + glass balustrades guarding North, West & East edges (South z=+2.0 open!)
+      addBox(0, -0.15, vCutMinZ - 0.04, vCutMaxX - vCutMinX + 0.16, 0.32, 0.08, aluminumMat);
+      addBox(0, 0.56, vCutMinZ - 0.05, vCutMaxX - vCutMinX + 0.16, 1.04, 0.05, barrierGlassMat);
+      addBox(0, 1.1, vCutMinZ - 0.05, vCutMaxX - vCutMinX + 0.2, 0.06, 0.08, stainlessMat);
+      player.addWallCollider({
+        minX: vCutMinX - 0.18,
+        maxX: vCutMaxX + 0.18,
+        minY: 0,
+        maxY: 1.35,
+        minZ: vCutMinZ - 0.18,
+        maxZ: vCutMinZ + 0.08,
+      });
+
+      const vCutLen = vCutMaxZ - vCutMinZ;
+      const vCutMidZ = (vCutMinZ + vCutMaxZ) / 2;
+      for (const gx of [vCutMinX - 0.05, vCutMaxX + 0.05]) {
+        addBox(gx, 0.56, vCutMidZ, 0.05, 1.04, vCutLen + 0.1, barrierGlassMat);
+        addBox(gx, 1.1, vCutMidZ, 0.08, 0.06, vCutLen + 0.14, stainlessMat);
+      }
+
+      // Glossy speckled dark granite apron at top landing of ascending stairs/escalator
+      addBox(0, 0.004, 3.6, 4.8, 0.008, 3.2, blackGraniteMat);
+
+      // Continuous yellow tactile strips along both PAKS edges + cross tactile connector south of stair landing
+      addBox(-4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(0, 0.007, 4.9, 8.8, 0.014, 0.56, tactileCrossMat);
+
+      // Diagonal natural sunlight streaks across gray stone floor & yellow tactile strips (split cleanly around stairwell)
+      const sunNorthTex = this.sharedSunlightStreaks.clone();
+      sunNorthTex.repeat.set(1.2, 4.2);
+      sunNorthTex.needsUpdate = true;
+      textureDisposers.push(() => sunNorthTex.dispose());
+      const sunNorthMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: sunNorthTex,
+          color: '#FFF6DE',
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+        }),
+      );
+      const sunNorthPlane = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(10.2, 36.4)),
+        sunNorthMat,
+      );
+      sunNorthPlane.rotation.x = -Math.PI / 2;
+      sunNorthPlane.position.set(0, 0.018, -27.2);
+      root.add(sunNorthPlane);
+
+      const sunSouthTex = this.sharedSunlightStreaks.clone();
+      sunSouthTex.repeat.set(1.2, 5.0);
+      sunSouthTex.needsUpdate = true;
+      textureDisposers.push(() => sunSouthTex.dispose());
+      const sunSouthMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: sunSouthTex,
+          color: '#FFF6DE',
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+        }),
+      );
+      const sunSouthPlane = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(10.2, 42.6)),
+        sunSouthMat,
+      );
+      sunSouthPlane.rotation.x = -Math.PI / 2;
+      sunSouthPlane.position.set(0, 0.018, 24.0);
+      root.add(sunSouthPlane);
+
+      // Full-height PAKS + sunlit open precast track beds on BOTH sides
+      buildPaksAndTrack(
+        'mahmutbey',
+        -5.35,
+        +1,
+        'MAHMUTBEY',
+        'left',
+        'MAIN',
+        sideATitle,
+      );
+      buildPaksAndTrack(
+        'yildiz',
+        +5.35,
+        -1,
+        'YILDIZ',
+        'left',
+        'MAIN',
+        sideBTitle,
+      );
+
+      // --- Full-Length Transparent Glass Curtain Outer Walls (x = ±9.60) + Dark Perforated Metal Bands ---
+      const outerCurtainSpan = STATION_PORTAL_Z * 2; // 93m
+      const bayZs: number[] = [];
+      for (let z = -46; z <= 46; z += 4.6) {
+        bayZs.push(Number(z.toFixed(2)));
+      }
+      const curtainPostGeo = trackGeo(new THREE.BoxGeometry(0.14, 5.0, 0.14));
+      const spiderClampGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.07, 10));
+      spiderClampGeo.rotateZ(Math.PI / 2);
+
+      for (const sideSign of [-1, 1] as const) {
+        const wallX = sideSign * 9.6;
+
+        // Continuous full-height transparent glass curtain wall
+        const glassMesh = new THREE.Mesh(
+          trackGeo(new THREE.PlaneGeometry(outerCurtainSpan, 4.95)),
+          curtainGlassMat,
+        );
+        glassMesh.position.set(wallX, 2.28, 0);
+        glassMesh.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+        root.add(glassMesh);
+
+        // Two dark charcoal perforated horizontal metal bands (lower acoustic + upper signage/shading)
+        const lowerPerf = new THREE.Mesh(
+          trackGeo(new THREE.PlaneGeometry(outerCurtainSpan, 0.56)),
+          perfBandMat,
+        );
+        lowerPerf.position.set(wallX - sideSign * 0.06, 0.82, 0);
+        lowerPerf.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+        lowerPerf.castShadow = true;
+        root.add(lowerPerf);
+
+        const upperPerf = new THREE.Mesh(
+          trackGeo(new THREE.PlaneGeometry(outerCurtainSpan, 0.92)),
+          perfBandMat,
+        );
+        upperPerf.position.set(wallX - sideSign * 0.06, 2.6, 0);
+        upperPerf.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+        upperPerf.castShadow = true;
+        root.add(upperPerf);
+
+        // Horizontal curtain transoms framing perforated bands & roof eaves
+        for (const ty of [-0.16, 0.54, 1.1, 2.14, 3.06, 4.68]) {
+          addBox(wallX, ty, 0, 0.12, 0.07, outerCurtainSpan, darkSteelMat);
+        }
+
+        // Instanced vertical steel curtain posts + stainless spider-bolt clamps
+        const posts = new THREE.InstancedMesh(curtainPostGeo, steelStructureMat, bayZs.length);
+        const clamps = new THREE.InstancedMesh(spiderClampGeo, stainlessMat, bayZs.length * 4);
+        let cIdx = 0;
+        for (let i = 0; i < bayZs.length; i++) {
+          const bz = bayZs[i];
+          dummy.position.set(wallX, 2.32, bz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          posts.setMatrixAt(i, dummy.matrix);
+
+          for (const cy of [0.32, 1.56, 3.42, 4.35]) {
+            dummy.position.set(wallX - sideSign * 0.04, cy, bz);
+            dummy.updateMatrix();
+            clamps.setMatrixAt(cIdx++, dummy.matrix);
+          }
+        }
+        posts.instanceMatrix.needsUpdate = true;
+        clamps.instanceMatrix.needsUpdate = true;
+        root.add(posts, clamps);
+
+        // Large white pink-bordered Station Nameplates ("M7 KAĞITHANE" / "M7 ALİBEYKÖY") along upper perforated band
+        for (const sz of [-34, -18, 0, 18, 34]) {
+          const nameplate = new THREE.Mesh(
+            trackGeo(new THREE.PlaneGeometry(3.25, 0.72)),
+            stationSignMat,
+          );
+          nameplate.position.set(wallX - sideSign * 0.11, 2.6, sz);
+          nameplate.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+          root.add(nameplate);
+        }
+      }
+
+      // --- Transparent Glass & Perforated Metal End Windbreak Screens (z = ±46.0) ---
+      for (const endSign of [-1, 1] as const) {
+        const endZ = endSign * (PLATFORM_HALF_LEN + 0.05);
+        addBox(0, 2.4, endZ, 10.8, 4.8, 0.08, curtainGlassMat, true);
+        addBox(0, 0.08, endZ, 10.8, 0.16, 0.14, aluminumMat);
+        addBox(0, 4.78, endZ, 10.8, 0.14, 0.14, steelStructureMat);
+        for (const ex of [-5.3, -2.65, 0, 2.65, 5.3]) {
+          addBox(ex, 2.4, endZ, 0.12, 4.8, 0.14, steelStructureMat);
+        }
+        const endPerf = new THREE.Mesh(
+          trackGeo(new THREE.PlaneGeometry(10.6, 0.86)),
+          perfEndMat,
+        );
+        endPerf.position.set(0, 2.6, endZ - endSign * 0.06);
+        endPerf.rotation.y = endSign > 0 ? Math.PI : 0;
+        root.add(endPerf);
+
+        const endNameplate = new THREE.Mesh(
+          trackGeo(new THREE.PlaneGeometry(3.2, 0.72)),
+          stationSignMat,
+        );
+        endNameplate.position.set(0, 2.6, endZ - endSign * 0.09);
+        endNameplate.rotation.y = endSign > 0 ? Math.PI : 0;
+        root.add(endNameplate);
+      }
+
+      // --- Open Sunlit Pitched White/Light-Gray Steel Viaduct Roof + Exposed Steel I-Beams ---
+      const roofLen = PLATFORM_LENGTH + 2.5;
+      const roofPitchAngle = 0.122; // ~7° outward slope from central ridge down to glass eaves
+      const wingSpan = 9.05;
+      const westWing = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(wingSpan, 0.14, roofLen)),
+        roofCanopyMat,
+      );
+      westWing.position.set(-5.85, 5.2, 0);
+      westWing.rotation.z = roofPitchAngle;
+      westWing.castShadow = true;
+      westWing.receiveShadow = true;
+      root.add(westWing);
+
+      const eastWing = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(wingSpan, 0.14, roofLen)),
+        roofCanopyMat,
+      );
+      eastWing.position.set(5.85, 5.2, 0);
+      eastWing.rotation.z = -roofPitchAngle;
+      eastWing.castShadow = true;
+      eastWing.receiveShadow = true;
+      root.add(eastWing);
+
+      // Central translucent daylight ridge skylight (x in [-1.45..+1.45], y = 5.76)
+      addBox(0, 5.78, 0, 2.9, 0.08, roofLen, skylightGlassMat);
+      addBox(-1.42, 5.74, 0, 0.16, 0.24, roofLen, steelStructureMat);
+      addBox(1.42, 5.74, 0, 0.16, 0.24, roofLen, steelStructureMat);
+      // Longitudinal roof purlins
+      for (const px of [-8.8, -5.8, -3.2, 3.2, 5.8, 8.8]) {
+        const py = 5.72 - Math.abs(px) * Math.tan(roofPitchAngle);
+        addBox(px, py - 0.14, 0, 0.12, 0.14, roofLen, steelStructureMat);
+      }
+
+      // Exposed light-gray steel I-beam rafters spaced every 4.6m (cast shadows across platform!)
+      const rafterWebGeo = trackGeo(new THREE.BoxGeometry(wingSpan + 0.15, 0.34, 0.08));
+      const rafterFlangeGeo = trackGeo(new THREE.BoxGeometry(wingSpan + 0.15, 0.05, 0.22));
+      const ridgeTieGeo = trackGeo(new THREE.BoxGeometry(2.9, 0.26, 0.16));
+
+      const rafterWebs = new THREE.InstancedMesh(rafterWebGeo, steelStructureMat, bayZs.length * 2);
+      const rafterBotFlanges = new THREE.InstancedMesh(rafterFlangeGeo, steelStructureMat, bayZs.length * 2);
+      const ridgeTies = new THREE.InstancedMesh(ridgeTieGeo, steelStructureMat, bayZs.length);
+      rafterWebs.castShadow = true;
+      rafterBotFlanges.castShadow = true;
+
+      for (let i = 0; i < bayZs.length; i++) {
+        const bz = bayZs[i];
+
+        // West slope I-beam
+        dummy.position.set(-5.85, 4.98, bz);
+        dummy.rotation.set(0, 0, roofPitchAngle);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        rafterWebs.setMatrixAt(i * 2, dummy.matrix);
+
+        dummy.position.set(-5.85, 4.81, bz);
+        dummy.updateMatrix();
+        rafterBotFlanges.setMatrixAt(i * 2, dummy.matrix);
+
+        // East slope I-beam
+        dummy.position.set(5.85, 4.98, bz);
+        dummy.rotation.set(0, 0, -roofPitchAngle);
+        dummy.updateMatrix();
+        rafterWebs.setMatrixAt(i * 2 + 1, dummy.matrix);
+
+        dummy.position.set(5.85, 4.81, bz);
+        dummy.updateMatrix();
+        rafterBotFlanges.setMatrixAt(i * 2 + 1, dummy.matrix);
+
+        // Ridge tie beam
+        dummy.position.set(0, 5.56, bz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        ridgeTies.setMatrixAt(i, dummy.matrix);
+      }
+      rafterWebs.instanceMatrix.needsUpdate = true;
+      rafterBotFlanges.instanceMatrix.needsUpdate = true;
+      ridgeTies.instanceMatrix.needsUpdate = true;
+      root.add(rafterWebs, rafterBotFlanges, ridgeTies);
+
+      // --- Exposed Structural Steel H-Columns + Diagonal V-Struts Along Center Spine (x = 0) ---
+      const colZs = [-38, -28, -18, 10, 20, 30, 40];
+      const strutLen = 2.85;
+      const strutGeo = trackGeo(new THREE.BoxGeometry(0.14, strutLen, 0.14));
+      for (const cz of colZs) {
+        // 3-part exposed steel H-column (web + two outer flanges)
+        addBox(0, 2.75, cz, 0.1, 5.5, 0.44, steelStructureMat, false, true, true);
+        addBox(0, 2.75, cz - 0.22, 0.44, 5.5, 0.08, steelStructureMat, false, true, true);
+        addBox(0, 2.75, cz + 0.22, 0.44, 5.5, 0.08, steelStructureMat, false, true, true);
+        // Dark steel base plinth + M7 pink & station identity bands
+        addBox(0, 0.09, cz, 0.56, 0.18, 0.58, darkSteelMat);
+        addBox(0, 2.38, cz, 0.48, 0.14, 0.52, pinkAccentMat);
+        addBox(0, 2.22, cz, 0.48, 0.1, 0.52, accentPanelMat);
+
+        // Diagonal steel V-struts supporting canopy rafters
+        for (const dirX of [-1, 1]) {
+          const strut = new THREE.Mesh(strutGeo, steelStructureMat);
+          strut.position.set(dirX * 1.15, 4.42, cz);
+          strut.rotation.z = -dirX * 0.72;
+          strut.castShadow = true;
+          root.add(strut);
+        }
+
+        player.addWallCollider({
+          minX: -0.28,
+          maxX: 0.28,
+          minY: 0,
+          maxY: 4.0,
+          minZ: cz - 0.29,
+          maxZ: cz + 0.29,
+        });
+      }
+
+      // --- Overhead Galvanized Perforated Metal Cable Trays (x = ±2.45, y = 4.22) + Linear Lights ---
+      const hangerRodGeo = trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 1.28, 6));
+      for (const tx of [-2.45, 2.45]) {
+        addBox(tx, 4.22, 0, 0.56, 0.055, PLATFORM_LENGTH - 2, cableTrayMat);
+        addBox(tx - 0.28, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
+        addBox(tx + 0.28, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
+        // Slim linear white architectural light fixtures under cable tray
+        addBox(tx, 4.16, 0, 0.12, 0.04, PLATFORM_LENGTH - 4, ledEmissiveMat);
+
+        const rods = new THREE.InstancedMesh(hangerRodGeo, stainlessMat, bayZs.length * 2);
+        for (let i = 0; i < bayZs.length; i++) {
+          const bz = bayZs[i];
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.position.set(tx - 0.24, 4.86, bz);
+          dummy.updateMatrix();
+          rods.setMatrixAt(i * 2, dummy.matrix);
+
+          dummy.position.set(tx + 0.24, 4.86, bz);
+          dummy.updateMatrix();
+          rods.setMatrixAt(i * 2 + 1, dummy.matrix);
+        }
+        rods.instanceMatrix.needsUpdate = true;
+        root.add(rods);
+      }
+
+      // --- Metallic Perforated Platform Benches along Center Spine (refs/Kağıthane_Metro_İstasyonu_M7_2024.jpg) ---
+      const benchZs = [-33, -23, -13, 15, 25, 35];
+      for (const bz of benchZs) {
+        // Back-to-back contoured dark perforated metal seats & slanted backrests
+        addBox(-0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, true, true);
+        addBox(0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, true, true);
+
+        const backWest = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.045, 0.42, 2.75)),
+          perfBenchMat,
+        );
+        backWest.position.set(-0.06, 0.68, bz);
+        backWest.rotation.z = 0.14;
+        backWest.castShadow = true;
+        root.add(backWest);
+
+        const backEast = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.045, 0.42, 2.75)),
+          perfBenchMat,
+        );
+        backEast.position.set(0.06, 0.68, bz);
+        backEast.rotation.z = -0.14;
+        backEast.castShadow = true;
+        root.add(backEast);
+
+        // Brushed stainless steel U-legs & tubular armrests
+        for (const lz of [bz - 1.15, bz, bz + 1.15]) {
+          addBox(0, 0.22, lz, 0.88, 0.44, 0.06, stainlessMat);
+          addBox(-0.28, 0.56, lz, 0.44, 0.045, 0.05, stainlessMat);
+          addBox(0.28, 0.56, lz, 0.44, 0.045, 0.05, stainlessMat);
+        }
+
+        player.addWallCollider({
+          minX: -0.56,
+          maxX: 0.56,
+          minY: 0,
+          maxY: 0.95,
+          minZ: bz - 1.42,
+          maxZ: bz + 1.42,
+        });
+      }
+
+      // --- Red Vertical Emergency / Info Pillars (refs/Kağıthane_Metro_İstasyonu_M7_2024.jpg) ---
+      const redPillar = this.signage.createRedInfoPillarTexture(station);
+      textureDisposers.push(redPillar.dispose);
+      const redPillarFaceMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: redPillar.texture,
+          roughness: 0.28,
+          metalness: 0.18,
+          envMapIntensity: 1.0,
+        }),
+      );
+      const redPillarBodyMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#C8232C',
+          roughness: 0.3,
+          metalness: 0.2,
+          envMapIntensity: 1.0,
+        }),
+      );
+      for (const pz of [-20.5, 12.5, 32.5]) {
+        addBox(0, 1.18, pz, 0.42, 2.36, 0.22, redPillarBodyMat, true, true, true);
+        addBox(0, 0.04, pz, 0.48, 0.08, 0.28, darkSteelMat);
+
+        const faceW = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.38, 2.26)), redPillarFaceMat);
+        faceW.position.set(0, 1.18, pz + 0.115);
+        root.add(faceW);
+
+        const faceE = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.38, 2.26)), redPillarFaceMat);
+        faceE.position.set(0, 1.18, pz - 0.115);
+        faceE.rotation.y = Math.PI;
+        root.add(faceE);
+      }
+
+      // Freestanding double-sided Exit Directory & Transfer Totem Boards along center spine
+      for (const dz of [-15.5, 6.8]) {
+        addBox(0, 1.35, dz, 1.56, 1.08, 0.08, aluminumMat, true);
+        addBox(-0.74, 0.9, dz, 0.06, 1.8, 0.08, stainlessMat);
+        addBox(0.74, 0.9, dz, 0.06, 1.8, 0.08, stainlessMat);
+        const f1 = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.48, 1.0)), exitDirWallMat);
+        f1.position.set(0, 1.35, dz + 0.045);
+        root.add(f1);
+        const f2 = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.48, 1.0)), exitDirWallMat);
+        f2.position.set(0, 1.35, dz - 0.045);
+        f2.rotation.y = Math.PI;
+        root.add(f2);
+      }
+
+      // --- Hanging Viaduct Wayfinding Signs, Live LED Screens, Exit Signs & CCTV ---
+      for (const sz of [-26, -10, 10, 26]) {
+        addHangingSign(-3.3, 2.95, sz, 2.5, 0.56, 4.22, stationSignMat, stationSignMat, 0);
+        addHangingSign(3.3, 2.95, sz, 2.5, 0.56, 4.22, stationSignMat, stationSignMat, 0);
+      }
+      addHangingSign(-3.1, 2.92, 5.2, 2.35, 0.54, 4.22, mahmutbeyDirSignMat, mahmutbeyDirSignMat, 0);
+      addHangingSign(3.1, 2.92, 5.2, 2.35, 0.54, 4.22, yildizDirSignMat, yildizDirSignMat, 0);
+      addHangingSign(0, 2.98, 2.4, 2.55, 0.72, 4.22, exitDirHangingMat, exitDirHangingMat, 0);
+      if (transferSignMat) {
+        addHangingSign(0, 2.98, -11.5, 2.5, 0.58, 4.22, transferSignMat, exitDirHangingMat, 0);
+      }
+
+      for (const ez of [-12, 5.5, 18]) {
+        addGreenExitSign(-2.45, 3.62, ez, 4.18, 0);
+        addGreenExitSign(2.45, 3.62, ez, 4.18, 0);
+      }
+
+      for (const lz of [-18, 18]) {
+        addLiveLedScreen(-3.35, 2.9, lz, 4.22, 'MAHMUTBEY', 'Mahmutbey');
+        addLiveLedScreen(3.35, 2.9, lz, 4.22, 'YILDIZ', 'Mecidiyeköy');
+      }
+
+      addCctvCameras(
+        [
+          [-2.45, 3.68, -22],
+          [2.45, 3.68, -22],
+          [-2.45, 3.68, 12],
+          [2.45, 3.68, 12],
+          [-2.45, 3.68, 30],
+          [2.45, 3.68, 30],
+        ],
+        4.18,
+      );
+
+      // --- Lightweight Procedural Istanbul Outdoor Backdrop (Visible Through Full Glass Curtain Walls) ---
+      const skyDome = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(175, 24, 16)),
+        trackMat(
+          new THREE.MeshBasicMaterial({
+            map: this.sharedViaductSky,
+            side: THREE.BackSide,
+            fog: false,
+            depthWrite: false,
+          }),
+        ),
+      );
+      skyDome.position.set(0, 14, 0);
+      root.add(skyDome);
+
+      // Valley ground plane + sloping green Istanbul hillsides flanking ±X
+      const valleyGroundMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#7E867D',
+          roughness: 0.95,
+          metalness: 0.0,
+        }),
+      );
+      const valleyGround = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(340, 340)), valleyGroundMat);
+      valleyGround.rotation.x = -Math.PI / 2;
+      valleyGround.position.set(0, -5.95, 0);
+      root.add(valleyGround);
+
+      const hillsideMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#6C8460',
+          roughness: 0.94,
+          metalness: 0.0,
+        }),
+      );
+      for (const sideSign of [-1, 1] as const) {
+        const slope = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(92, 16, 260)), hillsideMat);
+        slope.position.set(sideSign * 78, 3.2, 0);
+        slope.rotation.z = sideSign * 0.24;
+        root.add(slope);
+      }
+
+      // Structural precast viaduct piers below elevated deck (clear of concourse zone z in [-24..-7.8])
+      const viaductPierMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#A5ACB5',
+          roughness: 0.84,
+          metalness: 0.05,
+        }),
+      );
+      for (const pz of [-42, -31, 9, 24, 39]) {
+        addBox(-6.6, -3.68, pz, 1.3, 4.65, 1.6, viaductPierMat);
+        addBox(6.6, -3.68, pz, 1.3, 4.65, 1.6, viaductPierMat);
+      }
+
+      // Station-specific valley landmark below the viaduct
+      if (station.id === 'kagithane') {
+        // Blue-gray Kağıthane Deresi stream corridor running parallel along west valley floor
+        const streamMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#4E7B96',
+            roughness: 0.16,
+            metalness: 0.34,
+            envMapIntensity: 1.4,
+          }),
+        );
+        const streamMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(14.5, 240)), streamMat);
+        streamMesh.rotation.x = -Math.PI / 2;
+        streamMesh.position.set(-19.5, -5.68, 0);
+        root.add(streamMesh);
+
+        // Concrete river embankments & parallel Kağıthane boulevard
+        addBox(-11.8, -5.35, 0, 1.0, 1.2, 240, viaductPierMat);
+        addBox(-27.2, -5.35, 0, 1.0, 1.2, 240, viaductPierMat);
+        const roadMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: '#4B5058', roughness: 0.9, metalness: 0.02 }),
+        );
+        const roadMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(11.0, 240)), roadMat);
+        roadMesh.rotation.x = -Math.PI / 2;
+        roadMesh.position.set(17.5, -5.85, 0);
+        root.add(roadMesh);
+      } else {
+        // Alibeyköy: Cep Otogarı boulevard, stylized yellow/turquoise IETT buses & T5 tram corridor
+        const roadMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: '#4B5058', roughness: 0.9, metalness: 0.02 }),
+        );
+        const plazaMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(46, 220)), roadMat);
+        plazaMesh.rotation.x = -Math.PI / 2;
+        plazaMesh.position.set(0, -5.86, 0);
+        root.add(plazaMesh);
+
+        // Stylized Istanbul bus silhouettes parked in Alibeyköy Cep Otogarı bays
+        const busMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.42, metalness: 0.2 }),
+        );
+        const busPalette = [
+          new THREE.Color('#F2C22E'),
+          new THREE.Color('#1FA2C4'),
+          new THREE.Color('#E8EDF2'),
+          new THREE.Color('#D9383A'),
+        ];
+        const busPositions: Array<[number, number, number]> = [
+          [-18, -4.4, -36],
+          [-18, -4.4, -20],
+          [-18, -4.4, 14],
+          [-18, -4.4, 30],
+          [18, -4.4, -28],
+          [18, -4.4, 18],
+          [18, -4.4, 34],
+          [24, -4.4, -6],
+        ];
+        const buses = new THREE.InstancedMesh(
+          trackGeo(new THREE.BoxGeometry(2.6, 3.0, 11.2)),
+          busMat,
+          busPositions.length,
+        );
+        for (let b = 0; b < busPositions.length; b++) {
+          const [bx, by, bz] = busPositions[b];
+          dummy.position.set(bx, by, bz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          buses.setMatrixAt(b, dummy.matrix);
+          buses.setColorAt(b, busPalette[b % busPalette.length]);
+        }
+        buses.instanceMatrix.needsUpdate = true;
+        if (buses.instanceColor) buses.instanceColor.needsUpdate = true;
+        root.add(buses);
+
+        // T5 tramway catenary track strip parallel on east edge
+        addBox(13.2, -5.75, 0, 0.08, 0.14, 220, railSteelMat);
+        addBox(14.65, -5.75, 0, 0.08, 0.14, 220, railSteelMat);
+      }
+
+      // Instanced Istanbul Hillside Apartment Blocks (single InstancedMesh with warm stucco palette)
+      const aptTex = this.sharedApartmentFacade.clone();
+      aptTex.repeat.set(2, 2.5);
+      aptTex.needsUpdate = true;
+      textureDisposers.push(() => aptTex.dispose());
+      const aptMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          map: aptTex,
+          color: '#FFFFFF',
+          roughness: 0.85,
+          metalness: 0.05,
+        }),
+      );
+      const aptPalette = [
+        new THREE.Color('#E8DDD0'),
+        new THREE.Color('#D8CFC4'),
+        new THREE.Color('#E5C9A8'),
+        new THREE.Color('#D4B6A4'),
+        new THREE.Color('#D6DDE5'),
+        new THREE.Color('#E2D5B8'),
+        new THREE.Color('#C9D2D9'),
+      ];
+      const aptBlocks: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; c: number }> = [];
+      for (const sideSign of [-1, 1] as const) {
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 12; col++) {
+            const seed = (row * 17 + col * 31 + (sideSign > 0 ? 7 : 3) + station.index * 5) % 100;
+            const bx = sideSign * (31 + row * 21 + (seed % 7));
+            const bz = -105 + col * 19 + ((seed % 5) - 2) * 1.4;
+            const sx = 9.5 + (seed % 5) * 1.6;
+            const sz = 10.0 + ((seed * 3) % 5) * 1.5;
+            const sy = 14.0 + (seed % 9) * 2.2;
+            const baseElev = -5.8 + row * 5.4;
+            aptBlocks.push({
+              x: bx,
+              y: baseElev + sy / 2,
+              z: bz,
+              sx,
+              sy,
+              sz,
+              c: seed % aptPalette.length,
+            });
+          }
+        }
+      }
+      const aptMesh = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(1, 1, 1)),
+        aptMat,
+        aptBlocks.length,
+      );
+      for (let i = 0; i < aptBlocks.length; i++) {
+        const b = aptBlocks[i];
+        dummy.position.set(b.x, b.y, b.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(b.sx, b.sy, b.sz);
+        dummy.updateMatrix();
+        aptMesh.setMatrixAt(i, dummy.matrix);
+        aptMesh.setColorAt(i, aptPalette[b.c]);
+      }
+      aptMesh.instanceMatrix.needsUpdate = true;
+      if (aptMesh.instanceColor) aptMesh.instanceColor.needsUpdate = true;
+      root.add(aptMesh);
+
+      // Instanced Green Valley Trees lining both sides outside the glass curtain walls
+      const trunkMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: '#5E4938', roughness: 0.94, metalness: 0.0 }),
+      );
+      const foliageMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.88, metalness: 0.0 }),
+      );
+      const leafTints = [
+        new THREE.Color('#3F6E3E'),
+        new THREE.Color('#4F7F45'),
+        new THREE.Color('#2F5B33'),
+        new THREE.Color('#5A8B4B'),
+      ];
+      const treeCoords: Array<[number, number, number, number]> = [];
+      for (const sideSign of [-1, 1] as const) {
+        const minTreeX = station.id === 'kagithane' && sideSign < 0 ? 28.5 : 14.5;
+        for (let t = 0; t < 32; t++) {
+          const h = (t * 23 + (sideSign > 0 ? 11 : 5) + station.index * 7) % 97;
+          const tx = sideSign * (minTreeX + (h % 12));
+          const tz = -92 + t * 5.9 + ((h % 3) - 1) * 0.9;
+          const scale = 0.85 + (h % 5) * 0.18;
+          treeCoords.push([tx, -5.9, tz, scale]);
+        }
+      }
+      const trunks = new THREE.InstancedMesh(
+        trackGeo(new THREE.CylinderGeometry(0.22, 0.34, 3.6, 6)),
+        trunkMat,
+        treeCoords.length,
+      );
+      const crowns = new THREE.InstancedMesh(
+        trackGeo(new THREE.DodecahedronGeometry(2.6, 1)),
+        foliageMat,
+        treeCoords.length,
+      );
+      for (let i = 0; i < treeCoords.length; i++) {
+        const [tx, ty, tz, sc] = treeCoords[i];
+        dummy.rotation.set(0, i * 0.7, 0);
+        dummy.position.set(tx, ty + 1.8 * sc, tz);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(tx, ty + 4.9 * sc, tz);
+        dummy.scale.set(sc * 1.15, sc * 1.25, sc * 1.15);
+        dummy.updateMatrix();
+        crowns.setMatrixAt(i, dummy.matrix);
+        crowns.setColorAt(i, leafTints[i % leafTints.length]);
+      }
+      trunks.instanceMatrix.needsUpdate = true;
+      crowns.instanceMatrix.needsUpdate = true;
+      if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+      root.add(trunks, crowns);
+    } else if (isIsland) {
+      // --- LAYOUT A: UNDERGROUND ISLAND PLATFORM (92m x 11m, refs/m7kazimkarabekir.jpg) ---
       platformSafeXRange = [-4.6, 4.6];
 
       addBox(0, -0.15, 0, 11.0, 0.3, PLATFORM_LENGTH, platformFloorMat, false, false, true);
@@ -2006,16 +3311,20 @@ export class StationBuilder {
       // Platform end bulkhead walls (Z = -46 and Z = +46), width 10.9m to clear train body at x ±5.63
       addBox(0, 2.25, -PLATFORM_HALF_LEN - 0.15, 10.9, 4.5, 0.3, wallPanelMat, true);
       addBox(0, 2.25, PLATFORM_HALF_LEN + 0.15, 10.9, 4.5, 0.3, wallPanelMat, true);
+      // Distinct per-station architectural accent datum stripe on end walls
+      addBox(0, 2.28, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.18, 0.04, accentPanelMat);
+      addBox(0, 2.28, PLATFORM_HALF_LEN - 0.02, 10.7, 0.18, 0.04, accentPanelMat);
       // Dark skirting & ceiling shadow reveal trim on platform end walls
       addBox(0, 0.06, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.12, 0.04, skirtingTrimMat);
       addBox(0, 0.06, PLATFORM_HALF_LEN - 0.02, 10.7, 0.12, 0.04, skirtingTrimMat);
       addBox(0, 3.72, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
       addBox(0, 3.72, PLATFORM_HALF_LEN - 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
 
-      // Structural support columns clad in seamed composite panels with dark floor plinth & ceiling collars
+      // Structural support columns clad in seamed composite panels with M7 pink + per-station architectural accent ring
       for (const cz of [-32, -16, 16, 32]) {
         addBox(0, 2.0, cz, 0.65, 4.0, 0.65, columnCladdingMat, true);
-        addBox(0, 2.3, cz, 0.69, 0.16, 0.69, pinkAccentMat);
+        addBox(0, 2.34, cz, 0.69, 0.14, 0.69, pinkAccentMat);
+        addBox(0, 2.16, cz, 0.69, 0.14, 0.69, accentPanelMat);
         addBox(0, 0.07, cz, 0.71, 0.14, 0.71, skirtingTrimMat);
         addBox(0, 3.74, cz, 0.71, 0.12, 0.71, ceilingShadowTrimMat);
       }
@@ -2191,13 +3500,18 @@ export class StationBuilder {
         root.add(redPanelMesh);
       }
 
-      // Hanging Station Name Signs, Directional Signs & Glowing Green "Çıkış" Exit Signs
+      // Hanging Station Name Signs, Directional Signs, Exit Directories & Glowing Green "Çıkış" Exit Signs
       for (const sz of [-26, -10, 10, 26]) {
         addHangingSign(-3.3, 2.9, sz, 2.5, 0.56, 3.74, stationSignMat, stationSignMat, 0);
         addHangingSign(3.3, 2.9, sz, 2.5, 0.56, 3.74, stationSignMat, stationSignMat, 0);
       }
       addHangingSign(-3.1, 2.88, 6.2, 2.3, 0.52, 3.74, mahmutbeyDirSignMat, mahmutbeyDirSignMat, 0);
       addHangingSign(3.1, 2.88, 6.2, 2.3, 0.52, 3.74, yildizDirSignMat, yildizDirSignMat, 0);
+      addHangingSign(0, 2.9, 8.8, 2.55, 0.72, 3.74, exitDirHangingMat, exitDirHangingMat, 0);
+      if (transferSignMat) {
+        addHangingSign(0, 2.92, -13.0, 2.55, 0.58, 3.74, transferSignMat, exitDirHangingMat, 0);
+        addHangingSign(0, 2.92, 22.0, 2.55, 0.58, 3.74, transferSignMat, transferSignMat, 0);
+      }
 
       for (const ez of [-14, 15]) {
         addGreenExitSign(-3.15, 3.42, ez, 3.74, 0);
@@ -2420,7 +3734,7 @@ export class StationBuilder {
         root.add(wallSignGroup);
       }
 
-      // Live LED Departure Screens, directional sign & glowing green "Çıkış" exit signs along vaulted promenade
+      // Live LED Departure Screens, directional sign, exit directory & glowing green "Çıkış" exit signs along vaulted promenade
       const sideLedDest = sideDir === 'MAHMUTBEY' ? 'Mecidiyeköy' : 'Yıldız';
       for (const lz of [-20, 8, 28]) {
         addLiveLedScreen(-2.9, 2.95, lz, 3.85, sideDir, sideLedDest);
@@ -2439,6 +3753,11 @@ export class StationBuilder {
         sideDir === 'MAHMUTBEY' ? mahmutbeyDirSignMat : yildizDirSignMat,
         0,
       );
+      addHangingSign(-2.75, 2.94, 5.2, 2.45, 0.7, 3.85, exitDirHangingMat, exitDirHangingMat, 0);
+
+      // Per-station architectural accent stripe on end bulkhead walls
+      addBox((-4.45 + 2.8) / 2, 2.28, -PLATFORM_HALF_LEN + 0.02, 7.2, 0.16, 0.04, accentPanelMat);
+      addBox((-4.45 + 2.8) / 2, 2.28, PLATFORM_HALF_LEN - 0.02, 7.2, 0.16, 0.04, accentPanelMat);
 
       // Dome CCTV cameras on ceiling drop poles
       addCctvCameras(
@@ -2473,7 +3792,8 @@ export class StationBuilder {
     };
 
     const setDoorIndicator = (side: PaksSide | 'both', level: number): void => {
-      const intensity = 0.05 + Math.max(0, Math.min(1, level)) * 2.4;
+      const baseIntensity = isViaduct ? 0.38 : 0.05;
+      const intensity = baseIntensity + Math.max(0, Math.min(1, level)) * 2.4;
       for (const wall of paksWalls) {
         if (side === 'both' || wall.side === side) {
           wall.indicatorMat.emissiveIntensity = intensity;
@@ -2501,7 +3821,7 @@ export class StationBuilder {
       for (let i = 0; i < turnstiles.length; i++) {
         const g = turnstiles[i];
         const playerInGate =
-          playerFoot.y >= CONCOURSE_Y - 0.5 &&
+          Math.abs(playerFoot.y - concourseY) < 0.75 &&
           Math.abs(playerFoot.z - g.gateZ) < 0.82 &&
           Math.abs(playerFoot.x - g.aisleX) < 0.55;
 
@@ -2545,6 +3865,8 @@ export class StationBuilder {
       root,
       stationIndex: station.index,
       layout: station.layout,
+      structureType: station.structureType,
+      concourseY,
       platformSafeXRange,
       setDoorsOpen,
       setTrainEta,
