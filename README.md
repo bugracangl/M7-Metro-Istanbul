@@ -15,10 +15,7 @@ Three.js, TypeScript ve Vite ile geliştirilmiş, İstanbul M7 (Yıldız – Mah
 
 ## Öne Çıkan Özellikler
 
-- **17 İstasyon & 3D Tüneller:** 15 yer altı istasyonu, gün ışıklı Kağıthane ve Alibeyköy viyadük istasyonları ve gerçek hat kıvrımlarına uygun 3D tüneller.
-- **Gerçekçi M7 Bölünmüş İşletme:** Mahmutbey–Mecidiyeköy ana hat seferleri ile Mecidiyeköy karşı peron aktarmalı Fulya–Yıldız mekik işletmesi.
-- **Yürünebilir Hyundai Rotem Treni:** 4 vagonlu açık körüklü iç mekân, panoramik ön/arka camlar ve kapı üstü canlı durak ekranı (DRM LCD).
-- **Anons ve Ses Sistemi:** Modüler Türkçe/İngilizce anonslar (`edge-tts`, Web Audio PA filtresi ve çakışmasız sıra kuyruğu), VVVF motor ve kapı sesleri.
+- ** M7 İstanbul Metrosu (MECİDİYEKÖYDEN ÖNCE AÇILDI 🥳🥳) **
 
 ## Kontroller
 
@@ -30,6 +27,7 @@ Three.js, TypeScript ve Vite ile geliştirilmiş, İstanbul M7 (Yıldız – Mah
 | `M` | Sesi kapat / aç |
 | `F9` | Simülasyon hızını değiştir (`1x` / `5x` / `10x`) |
 | `F11` | Tam ekran aç / kapat (Electron masaüstü uygulaması) |
+| `F3` | Bilgi / Telemetri panelini (HUD ve FPS) aç / kapat |
 
 ## Kurulum ve Çalıştırma
 
@@ -51,16 +49,6 @@ npm run dev
 npm run build && npm run preview
 ```
 
-### Bağımsız Windows `.exe` Paketi (Electron)
+### Windows `.exe` Paketi (Electron)
 
-Kurulum gerektirmeyen taşınabilir tek dosya Windows `.exe` oluşturmak için:
-
-```bash
-npm run dist:win
-```
-
-Oluşturulan taşınabilir `.exe` dosyası `release/` klasörüne kaydedilir. Derlenmiş uygulamayı paketlemeden yerel olarak Electron penceresinde çalıştırmak için `npm run electron:dev` komutunu kullanabilirsiniz.
-
-## Not / Feragatname
-
-Bu proje bağımsız bir hayran yapımı çalışmadır; Metro İstanbul veya İstanbul Büyükşehir Belediyesi (İBB) ile herhangi bir resmi bağlantısı yoktur.
+Release kısmına eklendi.
