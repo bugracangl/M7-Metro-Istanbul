@@ -86,30 +86,29 @@ function integralS(u: number): number {
   return c3 - (c3 * c) / 2;
 }
 
+const SCRATCH_RIDE_PROFILE = { speed: 0, dist: 0, accel: 0 };
+
 function rideProfile(t: number): { speed: number; dist: number; accel: number } {
   const clamped = Math.max(0, Math.min(RIDE_T, t));
   if (clamped < ACCEL_T) {
     const u = clamped / ACCEL_T;
-    return {
-      speed: VMAX * smoothS(u),
-      dist: VMAX * ACCEL_T * integralS(u),
-      accel: (VMAX / ACCEL_T) * 6 * u * (1 - u),
-    };
+    SCRATCH_RIDE_PROFILE.speed = VMAX * smoothS(u);
+    SCRATCH_RIDE_PROFILE.dist = VMAX * ACCEL_T * integralS(u);
+    SCRATCH_RIDE_PROFILE.accel = (VMAX / ACCEL_T) * 6 * u * (1 - u);
+    return SCRATCH_RIDE_PROFILE;
   }
   const cruiseEnd = RIDE_T - BRAKE_T; // 103
   if (clamped <= cruiseEnd) {
-    return {
-      speed: VMAX,
-      dist: VMAX * (ACCEL_T / 2 + (clamped - ACCEL_T)),
-      accel: 0,
-    };
+    SCRATCH_RIDE_PROFILE.speed = VMAX;
+    SCRATCH_RIDE_PROFILE.dist = VMAX * (ACCEL_T / 2 + (clamped - ACCEL_T));
+    SCRATCH_RIDE_PROFILE.accel = 0;
+    return SCRATCH_RIDE_PROFILE;
   }
   const w = (RIDE_T - clamped) / BRAKE_T;
-  return {
-    speed: VMAX * smoothS(w),
-    dist: S_TOTAL - VMAX * BRAKE_T * integralS(w),
-    accel: -(VMAX / BRAKE_T) * 6 * w * (1 - w),
-  };
+  SCRATCH_RIDE_PROFILE.speed = VMAX * smoothS(w);
+  SCRATCH_RIDE_PROFILE.dist = S_TOTAL - VMAX * BRAKE_T * integralS(w);
+  SCRATCH_RIDE_PROFILE.accel = -(VMAX / BRAKE_T) * 6 * w * (1 - w);
+  return SCRATCH_RIDE_PROFILE;
 }
 
 function mapTrainPhase(state: InternalTrainState): TrainPhase {
@@ -163,6 +162,28 @@ export class TrainController {
   private teleportSlot = 0;
 
   private readonly scratchForward = new THREE.Vector3();
+  private readonly scratchFoot = { x: 0, y: 0, z: 0 };
+  private readonly scratchTelemetry: { speedKmh: number; etaSec: number | null } = {
+    speedKmh: 0,
+    etaSec: null,
+  };
+  private readonly scratchAudioTelemetry = {
+    speedRatio: 0,
+    accelMps2: 0,
+    trainZ: 0,
+    isClosingWarning: false,
+  };
+
+  // Cached route-display fields to avoid per-frame TrainRouteInfo & LCD string allocations
+  private lastRouteDir: MetroDirection | null = null;
+  private lastRouteService: ServiceLine | null = null;
+  private lastRouteDest: TrainDestination | null = null;
+  private lastRouteMode: 'next' | 'current' | null = null;
+  private lastRouteStationIdx = -1;
+  private lastRouteCurIdx = -1;
+  private lastRouteNextIdx: number | null = -2;
+  private lastRouteBlink = false;
+  private lastRouteTerminal = false;
 
   // Phase 3 audio event hooks
   private readonly speedListeners = new Set<(speedRatio: number) => void>();
@@ -251,10 +272,9 @@ export class TrainController {
     } else if (this.state === 'RIDING') {
       eta = Math.max(0, RIDE_T - this.rideT);
     }
-    return {
-      speedKmh: this.speedMps * 3.6,
-      etaSec: eta,
-    };
+    this.scratchTelemetry.speedKmh = this.speedMps * 3.6;
+    this.scratchTelemetry.etaSec = eta;
+    return this.scratchTelemetry;
   }
 
   public getAudioTelemetry(): {
@@ -263,12 +283,11 @@ export class TrainController {
     trainZ: number;
     isClosingWarning: boolean;
   } {
-    return {
-      speedRatio: Math.max(0, Math.min(1, this.speedMps / VMAX)),
-      accelMps2: this.accelMps2,
-      trainZ: this.train.root.position.z,
-      isClosingWarning: this.state === 'CLOSING_WARNING',
-    };
+    this.scratchAudioTelemetry.speedRatio = Math.max(0, Math.min(1, this.speedMps / VMAX));
+    this.scratchAudioTelemetry.accelMps2 = this.accelMps2;
+    this.scratchAudioTelemetry.trainZ = this.train.root.position.z;
+    this.scratchAudioTelemetry.isClosingWarning = this.state === 'CLOSING_WARNING';
+    return this.scratchAudioTelemetry;
   }
 
   public prepareForStationJump(): void {
@@ -349,7 +368,7 @@ export class TrainController {
 
   public update(deltaTime: number, scaledDeltaTime: number): void {
     this.realTime += deltaTime;
-    const foot = this.player.getFootPosition();
+    const foot = this.player.copyFootPosition(this.scratchFoot);
     const aboard =
       this.train.isCollisionAttached() &&
       this.train.isPointInside(foot.x, foot.y, foot.z);
@@ -904,42 +923,64 @@ export class TrainController {
     const upcomingDockedIdx = currentStation.index + step;
     const hasUpcomingDocked = upcomingDockedIdx >= minIdx && upcomingDockedIdx <= maxIdx;
 
+    let routeMode: 'next' | 'current';
+    let routeStation: StationData;
+    let routeCurIdx: number;
+    let routeNextIdx: number | null;
+    let routeIsTerminal: boolean;
+
     if (isDocked) {
-      this.train.setRouteInfo({
-        direction: dir,
-        serviceLine,
-        destination: activeDestination,
-        mode: 'current',
-        station: currentStation,
-        currentStationIndex: currentStation.index,
-        nextStationIndex: hasUpcomingDocked ? upcomingDockedIdx : null,
-        blinkOn,
-        isTerminal: false,
-      });
+      routeMode = 'current';
+      routeStation = currentStation;
+      routeCurIdx = currentStation.index;
+      routeNextIdx = hasUpcomingDocked ? upcomingDockedIdx : null;
+      routeIsTerminal = false;
     } else if (this.state === 'RIDING') {
       const nextSt = M7_STATIONS[this.nextStationIndex];
-      this.train.setRouteInfo({
-        direction: dir,
-        serviceLine,
-        destination: activeDestination,
-        mode: 'next',
-        station: nextSt,
-        currentStationIndex: this.rideFromStationIndex,
-        nextStationIndex: this.nextStationIndex,
-        blinkOn,
-        isTerminal: nextSt.index === minIdx || nextSt.index === maxIdx,
-      });
+      routeMode = 'next';
+      routeStation = nextSt;
+      routeCurIdx = this.rideFromStationIndex;
+      routeNextIdx = this.nextStationIndex;
+      routeIsTerminal = nextSt.index === minIdx || nextSt.index === maxIdx;
     } else {
+      routeMode = 'next';
+      routeStation = currentStation;
+      routeCurIdx = currentStation.index;
+      routeNextIdx = currentStation.index;
+      routeIsTerminal = this.isIncomingTerminalApproach;
+    }
+
+    if (
+      dir !== this.lastRouteDir ||
+      serviceLine !== this.lastRouteService ||
+      activeDestination !== this.lastRouteDest ||
+      routeMode !== this.lastRouteMode ||
+      routeStation.index !== this.lastRouteStationIdx ||
+      routeCurIdx !== this.lastRouteCurIdx ||
+      routeNextIdx !== this.lastRouteNextIdx ||
+      blinkOn !== this.lastRouteBlink ||
+      routeIsTerminal !== this.lastRouteTerminal
+    ) {
+      this.lastRouteDir = dir;
+      this.lastRouteService = serviceLine;
+      this.lastRouteDest = activeDestination;
+      this.lastRouteMode = routeMode;
+      this.lastRouteStationIdx = routeStation.index;
+      this.lastRouteCurIdx = routeCurIdx;
+      this.lastRouteNextIdx = routeNextIdx;
+      this.lastRouteBlink = blinkOn;
+      this.lastRouteTerminal = routeIsTerminal;
+
       this.train.setRouteInfo({
         direction: dir,
         serviceLine,
         destination: activeDestination,
-        mode: 'next',
-        station: currentStation,
-        currentStationIndex: currentStation.index,
-        nextStationIndex: currentStation.index,
+        mode: routeMode,
+        station: routeStation,
+        currentStationIndex: routeCurIdx,
+        nextStationIndex: routeNextIdx,
         blinkOn,
-        isTerminal: this.isIncomingTerminalApproach,
+        isTerminal: routeIsTerminal,
       });
     }
 

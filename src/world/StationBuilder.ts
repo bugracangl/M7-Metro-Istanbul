@@ -155,6 +155,14 @@ export class StationBuilder {
     const materialsToDispose: THREE.Material[] = [];
     const textureDisposers: Array<() => void> = [];
     const ledScreens: Array<{ handle: LiveLedScreenHandle; dir: MetroDirection }> = [];
+    const sharedLedScreens = new Map<
+      string,
+      { handle: LiveLedScreenHandle; mat: THREE.MeshStandardMaterial }
+    >();
+    const etaOverridePool: Record<MetroDirection, LiveLedOverride> = {
+      MAHMUTBEY: { etaSec: 0, docked: false },
+      YILDIZ: { etaSec: 0, docked: false },
+    };
     const etaOverrides: Record<MetroDirection, LiveLedOverride | null> = {
       MAHMUTBEY: null,
       YILDIZ: null,
@@ -912,6 +920,7 @@ export class StationBuilder {
     const dummy = new THREE.Object3D();
 
     // Helper for suspended Live LED Departure Screen (matches refs/m7yildiz.jpg & refs/orig.jpg)
+    // Shares 1 CanvasTexture & material per (screenDir, destinationText) to cut texture memory & uploads by 50-67%
     const addLiveLedScreen = (
       x: number,
       y: number,
@@ -920,20 +929,26 @@ export class StationBuilder {
       screenDir: MetroDirection,
       destinationText: string,
     ): void => {
-      const handle = this.signage.createLiveLedScreen(screenDir, destinationText);
-      ledScreens.push({ handle, dir: screenDir });
-      textureDisposers.push(handle.dispose);
+      const screenKey = `${screenDir}|${destinationText}`;
+      let shared = sharedLedScreens.get(screenKey);
+      if (!shared) {
+        const handle = this.signage.createLiveLedScreen(screenDir, destinationText);
+        ledScreens.push({ handle, dir: screenDir });
+        textureDisposers.push(handle.dispose);
 
-      const ledScreenMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: handle.texture,
-          emissiveMap: handle.texture,
-          emissive: '#FFFFFF',
-          emissiveIntensity: 0.82,
-          roughness: 0.2,
-          metalness: 0.05,
-        }),
-      );
+        const mat = trackMat(
+          new THREE.MeshStandardMaterial({
+            map: handle.texture,
+            emissiveMap: handle.texture,
+            emissive: '#FFFFFF',
+            emissiveIntensity: 0.82,
+            roughness: 0.2,
+            metalness: 0.05,
+          }),
+        );
+        shared = { handle, mat };
+        sharedLedScreens.set(screenKey, shared);
+      }
 
       // Dark metallic outer bezel housing (depth 0.106 -> ±0.053) batched into static darkSteelMat
       addBox(x, y, z, 1.78, 0.52, 0.106, darkSteelMat, false, false, false);
@@ -941,7 +956,7 @@ export class StationBuilder {
       // Double-sided glowing LED core protruding +0.018m past housing on both faces (±0.071 -> zero Z-fighting)
       const screenCore = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(1.68, 0.44, 0.142)),
-        [darkSteelMat, darkSteelMat, darkSteelMat, darkSteelMat, ledScreenMat, ledScreenMat],
+        [darkSteelMat, darkSteelMat, darkSteelMat, darkSteelMat, shared.mat, shared.mat],
       );
       screenCore.position.set(x, y, z);
       root.add(screenCore);
@@ -2334,7 +2349,7 @@ export class StationBuilder {
         rightLeafFrame,
         doorColliders,
         doorsColliderRemoved: false,
-        openRatio: 0,
+        openRatio: -1,
         indicatorMat,
       };
       updatePaksDoorTransforms(paksRuntime, 0);
@@ -2436,18 +2451,21 @@ export class StationBuilder {
 
     const updatePaksDoorTransforms = (runtime: PaksWallRuntime, openRatio: number): void => {
       const clamped = Math.max(0, Math.min(1, openRatio));
+      if (Math.abs(clamped - runtime.openRatio) < 1e-5) {
+        return;
+      }
       runtime.openRatio = clamped;
       const slide = clamped * DOOR_SLIDE_DISTANCE;
       // Offset sliding leaves on track side by 0.115m: clears fixed kickplate/mullion by +15mm & train body by +13.5cm
       const trackSideOffset = -runtime.inwardSign * 0.115;
 
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+
       for (let i = 0; i < runtime.doorCentersZ.length; i++) {
         const dz = runtime.doorCentersZ[i];
         const leftZ = dz - DOOR_LEAF_WIDTH / 2 - slide;
         const rightZ = dz + DOOR_LEAF_WIDTH / 2 + slide;
-
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
 
         dummy.position.set(runtime.wallX + trackSideOffset, DOOR_HEIGHT / 2 + 0.06, leftZ);
         dummy.updateMatrix();
@@ -2569,7 +2587,7 @@ export class StationBuilder {
       );
 
       const skylightGlassMat = trackMat(
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           color: '#E6F2FC',
           emissive: '#CFE6FA',
           emissiveIntensity: 0.14,
@@ -3911,7 +3929,14 @@ export class StationBuilder {
     ): void => {
       const other: MetroDirection = direction === 'MAHMUTBEY' ? 'YILDIZ' : 'MAHMUTBEY';
       etaOverrides[other] = null;
-      etaOverrides[direction] = etaSec === null ? null : { etaSec, docked };
+      if (etaSec === null) {
+        etaOverrides[direction] = null;
+      } else {
+        const pooled = etaOverridePool[direction];
+        pooled.etaSec = etaSec;
+        pooled.docked = docked;
+        etaOverrides[direction] = pooled;
+      }
     };
 
     const setDoorIndicator = (side: PaksSide | 'both', level: number): void => {
@@ -3954,11 +3979,16 @@ export class StationBuilder {
         entry.handle.update(simSeconds, override);
       }
 
+      if (deltaTime <= 0) {
+        return;
+      }
+
       // Animate turnstiles & manage 6-second open timer (real deltaTime)
+      const nearTurnstileY = Math.abs(playerFoot.y - concourseY) < 0.75;
       for (let i = 0; i < turnstiles.length; i++) {
         const g = turnstiles[i];
         const playerInGate =
-          Math.abs(playerFoot.y - concourseY) < 0.75 &&
+          nearTurnstileY &&
           Math.abs(playerFoot.z - g.gateZ) < 0.82 &&
           Math.abs(playerFoot.x - g.aisleX) < 0.55;
 
@@ -3968,12 +3998,17 @@ export class StationBuilder {
 
         const shouldStayOpen = g.openTimer > 0 || playerInGate;
         const targetOpen = shouldStayOpen ? 1 : 0;
-        g.openProgress += (targetOpen - g.openProgress) * Math.min(1, deltaTime * 11);
 
-        // Smoothly retract flaps sideways into stainless cabinets
-        const retract = g.openProgress * 0.42;
-        g.leftFlap.position.x = g.aisleX - 0.23 - retract;
-        g.rightFlap.position.x = g.aisleX + 0.23 + retract;
+        if (Math.abs(targetOpen - g.openProgress) > 1e-4) {
+          g.openProgress += (targetOpen - g.openProgress) * Math.min(1, deltaTime * 11);
+          if (Math.abs(targetOpen - g.openProgress) <= 1e-4) {
+            g.openProgress = targetOpen;
+          }
+          // Smoothly retract flaps sideways into stainless cabinets
+          const retract = g.openProgress * 0.42;
+          g.leftFlap.position.x = g.aisleX - 0.23 - retract;
+          g.rightFlap.position.x = g.aisleX + 0.23 + retract;
+        }
 
         if (!shouldStayOpen && !g.colliderActive) {
           player.addWallCollider(g.collider);

@@ -89,7 +89,7 @@ const MULTI_LINE_STATION_LABELS: Record<string, [string, string]> = {
 };
 
 export class SignageGenerator {
-  private readonly maxAnisotropy: number;
+  private maxAnisotropy: number;
   private logoImage: HTMLImageElement | null = null;
   private logoLoaded = false;
   private metrobusImage: HTMLImageElement | null = null;
@@ -99,6 +99,10 @@ export class SignageGenerator {
   constructor(maxAnisotropy = 8) {
     this.maxAnisotropy = Math.min(Math.max(1, maxAnisotropy), 8);
     this.preloadLogos();
+  }
+
+  public setMaxAnisotropy(maxAnisotropy: number): void {
+    this.maxAnisotropy = Math.min(Math.max(1, maxAnisotropy), 8);
   }
 
   private triggerLogoRedraws(): void {
@@ -489,40 +493,58 @@ export class SignageGenerator {
 
     let direction: MetroDirection = initialDirection;
     let destinationOverride: string | undefined = initialDestinationText;
-    let lastKey = '';
+    let lastClockMin = -1;
+    let lastFirstMin = -2;
+    let lastSecondMin = -1;
+    let lastDocked = false;
+    let lastDestText = '';
     // Base simulated clock starting at 14:05
     const baseClockMinutes = 14 * 60 + 5;
 
     const render = (simSeconds: number, override?: LiveLedOverride | null) => {
-      let firstEta: string;
-      let secondEta: string;
+      let docked = false;
+      let firstMin = 0;
+      let secondMin = 0;
 
       if (override) {
-        firstEta = override.docked
-          ? 'Peronda'
-          : `${Math.max(1, Math.ceil(override.etaSec / 60))}dk`;
-        secondEta = `${Math.max(1, Math.ceil((override.etaSec + 300) / 60))}dk`;
+        docked = override.docked;
+        firstMin = docked ? 0 : Math.max(1, Math.ceil(override.etaSec / 60));
+        secondMin = Math.max(1, Math.ceil((override.etaSec + 300) / 60));
       } else {
         const cycleSeconds = 300; // 5-minute headway cycle
         const offsetSeconds = direction === 'MAHMUTBEY' ? 175 : 80;
         const phaseSec = (simSeconds + offsetSeconds) % cycleSeconds;
         const firstRemainingSec = Math.max(0, cycleSeconds - phaseSec);
-        const firstMin = Math.ceil(firstRemainingSec / 60);
-        const secondMin = firstMin + 5;
-        firstEta = firstRemainingSec <= 18 ? 'Peronda' : `${firstMin}dk`;
-        secondEta = `${secondMin}dk`;
+        docked = firstRemainingSec <= 18;
+        firstMin = docked ? 0 : Math.ceil(firstRemainingSec / 60);
+        secondMin = Math.ceil(firstRemainingSec / 60) + 5;
       }
 
       const totalClockMin = baseClockMinutes + Math.floor(simSeconds / 60);
-      const hours = Math.floor(totalClockMin / 60) % 24;
-      const mins = totalClockMin % 60;
-      const clockText = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
       const destText =
         destinationOverride ?? (direction === 'MAHMUTBEY' ? 'Mahmutbey' : 'Mecidiyeköy');
 
-      const stateKey = `${destText}|${firstEta}|${secondEta}|${clockText}`;
-      if (stateKey === lastKey) return;
-      lastKey = stateKey;
+      if (
+        totalClockMin === lastClockMin &&
+        firstMin === lastFirstMin &&
+        secondMin === lastSecondMin &&
+        docked === lastDocked &&
+        destText === lastDestText
+      ) {
+        return;
+      }
+
+      lastClockMin = totalClockMin;
+      lastFirstMin = firstMin;
+      lastSecondMin = secondMin;
+      lastDocked = docked;
+      lastDestText = destText;
+
+      const firstEta = docked ? 'Peronda' : `${firstMin}dk`;
+      const secondEta = `${secondMin}dk`;
+      const hours = Math.floor(totalClockMin / 60) % 24;
+      const mins = totalClockMin % 60;
+      const clockText = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 
       const w = canvas.width;
       const h = canvas.height;
@@ -588,7 +610,7 @@ export class SignageGenerator {
         if (direction === nextDir && destinationOverride === nextDestText) return;
         direction = nextDir;
         destinationOverride = nextDestText;
-        lastKey = '';
+        lastClockMin = -1;
         render(0);
       },
       dispose: () => {

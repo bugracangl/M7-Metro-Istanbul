@@ -20,8 +20,7 @@ function bootstrap(): void {
   const interaction = new InteractionSystem(engine.camera);
   const audioManager = new AudioManager();
   const stationManager = new StationManager(
-    engine.scene,
-    engine.renderer,
+    engine,
     player,
     interaction,
     metroState,
@@ -33,6 +32,9 @@ function bootstrap(): void {
     metroState,
     stationManager,
   );
+
+  // Sync train, tunnel, and initial station materials to the startup quality preset (e.g. Düşük clearcoat bypass)
+  engine.syncObjectMaterialsForQuality(engine.scene);
 
   // Wire Web Audio operational SFX & 17-station announcements
   stationManager.onTurnstileScan(() => {
@@ -104,15 +106,24 @@ function bootstrap(): void {
       onToggleMute: () => {
         audioManager.toggleMute();
       },
+      onGraphicsQualityChange: (quality) => {
+        engine.setGraphicsQuality(quality);
+      },
     },
     {
       volume: audioManager.getVolume(),
       muted: audioManager.isMuted(),
+      graphicsQuality: engine.getGraphicsQuality(),
+      gpuInfo: engine.gpuInfo,
     },
   );
 
   audioManager.subscribe(({ volume, muted }) => {
     hud.syncAudioUI(volume, muted);
+  });
+
+  engine.onQualityChange((config) => {
+    hud.syncGraphicsQuality(config.id);
   });
 
   interaction.setPromptHandler((promptText) => {
@@ -182,6 +193,7 @@ function bootstrap(): void {
   // Renderer & simulation diagnostics (threejs-debug-profiler standard)
   const diag = {
     renderer: engine.renderer.info,
+    gpu: engine.gpuInfo,
     get state() {
       const foot = player.getFootPosition();
       const { speedKmh, etaSec } = trainController.getTelemetry();
@@ -194,6 +206,7 @@ function bootstrap(): void {
         serviceLine: metroState.serviceLine,
         trainPhase: metroState.trainPhase,
         playerZone: metroState.playerZone,
+        graphicsQuality: engine.getGraphicsQuality(),
         speedKmh,
         etaSec,
         foot,

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --m7-pink: #EC93B5;
   --m7-navy: #1A2B5C;
   --m7-red: #C8232C;
@@ -210,6 +211,52 @@ body,
   height: 6px;
 }
 
+.quality-hint {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #8f9bb3;
+}
+
+.quality-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  background: var(--surface-input);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+}
+
+.quality-option {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #c5d0e4;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.quality-option:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.quality-option.is-active {
+  color: #0e1422;
+  background: var(--m7-pink);
+  border-color: rgba(255, 255, 255, 0.2);
+  font-weight: 700;
+}
+
+.quality-option:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
 /* Controls legend */
 .controls-legend {
   width: 100%;
@@ -378,6 +425,31 @@ body,
 .debug-val {
   color: #eef3fb;
   font-weight: 600;
+}
+
+.debug-gpu-val {
+  max-width: 196px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.debug-gpu-software {
+  color: #ffd166;
+}
+
+.debug-gpu-warning {
+  margin-top: 6px;
+  padding: 4px 8px;
+  background: rgba(200, 35, 44, 0.28);
+  border: 1px solid rgba(229, 184, 46, 0.72);
+  border-radius: 5px;
+  color: #ffe28a;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: 0.02em;
 }
 
 /* Dev timeScale badge (F9, shown only when timeScale !== 1) */

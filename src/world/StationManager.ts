@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { GameEngine, GraphicsQuality, GraphicsQualityConfig } from '../core/GameEngine';
 import type { InteractionSystem } from '../core/InteractionSystem';
 import type { PlayerController } from '../core/PlayerController';
 import {
@@ -30,14 +31,18 @@ const VIADUCT_TRAIN_KEY_INTENSITY = 0.36;
 const UNDERGROUND_EXPOSURE = 1.02;
 const VIADUCT_EXPOSURE = 0.89;
 const VIADUCT_TRAIN_EXPOSURE = 0.87;
+const VIADUCT_CAMERA_FAR = 380;
 
 export class StationManager {
+  private readonly scene: THREE.Scene;
+  private readonly renderer: THREE.WebGLRenderer;
   private readonly signage: SignageGenerator;
   private readonly builder: StationBuilder;
   private readonly stationLightRig = new THREE.Group();
   private readonly stationPointLights: THREE.PointLight[] = [];
   private readonly stationLightBaseIntensities: number[] = [];
   private readonly turnstileScanListeners = new Set<() => void>();
+  private readonly unsubscribeQuality: () => void;
   private hemiLight!: THREE.HemisphereLight;
   private keyDirLight!: THREE.DirectionalLight;
   private activeStation: BuiltStation | null = null;
@@ -48,7 +53,14 @@ export class StationManager {
   private outdoorFactor = 0;
   private targetOutdoorFactor = 0;
 
+  // Dirty-tracking state to skip redundant atmospheric & shadow work on stationary frames
+  private lastAtmOutdoor = -1;
+  private lastAtmRootZ = Number.NaN;
+  private lastAtmInTrain = false;
+  private lastAtmQuality: GraphicsQuality | null = null;
+
   // Scratch objects to keep frame update strictly allocation-free
+  private readonly scratchFoot = { x: 0, y: 0, z: 0 };
   private readonly tunnelBgColor = new THREE.Color('#0c0f15');
   private readonly viaductBgColor = new THREE.Color('#6EAEE2');
   private readonly viaductFogColor = new THREE.Color('#9AC4E6');
@@ -62,19 +74,61 @@ export class StationManager {
   private readonly viaductKeyPos = new THREE.Vector3(26, 20, -14);
 
   constructor(
-    private readonly scene: THREE.Scene,
-    private readonly renderer: THREE.WebGLRenderer,
+    private readonly engine: GameEngine,
     private readonly player: PlayerController,
     private readonly interaction: InteractionSystem,
     private readonly metroState: MetroState,
   ) {
-    this.setupEnvironmentAndLighting(renderer);
+    this.scene = engine.scene;
+    this.renderer = engine.renderer;
 
-    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const qualityConfig = engine.getQualityConfig();
+    this.setupEnvironmentAndLighting(this.renderer, qualityConfig);
+
+    const maxAnisotropy = Math.min(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      qualityConfig.maxAnisotropy,
+    );
     this.signage = new SignageGenerator(maxAnisotropy);
     this.builder = new StationBuilder(this.signage);
 
+    this.unsubscribeQuality = engine.onQualityChange((config) => {
+      this.applyGraphicsQuality(config);
+    });
+
     this.loadStation(this.metroState.currentStationIndex, 'initial');
+  }
+
+  private applyGraphicsQuality(config: GraphicsQualityConfig): void {
+    const cappedAniso = Math.min(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      config.maxAnisotropy,
+    );
+    this.signage.setMaxAnisotropy(cappedAniso);
+
+    this.keyDirLight.castShadow = config.shadowsEnabled;
+    if (!config.shadowsEnabled) {
+      if (this.keyDirLight.shadow.map) {
+        if (this.keyDirLight.shadow.map.depthTexture) {
+          this.keyDirLight.shadow.map.depthTexture.dispose();
+          this.keyDirLight.shadow.map.depthTexture = null;
+        }
+        this.keyDirLight.shadow.map.dispose();
+        this.keyDirLight.shadow.map = null;
+      }
+    } else {
+      const targetSize = config.shadowMapSize > 0 ? config.shadowMapSize : 1024;
+      if (
+        this.keyDirLight.shadow.mapSize.x !== targetSize ||
+        this.keyDirLight.shadow.mapSize.y !== targetSize
+      ) {
+        this.keyDirLight.shadow.mapSize.set(targetSize, targetSize);
+      }
+      this.keyDirLight.shadow.needsUpdate = true;
+      this.engine.requestShadowUpdate();
+    }
+
+    this.applyAtmosphericLighting(true);
   }
 
   private createSubwayEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
@@ -187,7 +241,10 @@ export class StationManager {
     return envTarget;
   }
 
-  private setupEnvironmentAndLighting(renderer: THREE.WebGLRenderer): void {
+  private setupEnvironmentAndLighting(
+    renderer: THREE.WebGLRenderer,
+    qualityConfig: GraphicsQualityConfig,
+  ): void {
     this.scene.background = this.tunnelBgColor.clone();
     this.scene.fog = new THREE.Fog('#0c0f15', 58, 124);
 
@@ -204,9 +261,9 @@ export class StationManager {
 
     this.keyDirLight = new THREE.DirectionalLight('#fffbf4', STATION_KEY_INTENSITY);
     this.keyDirLight.position.copy(this.undergroundKeyPos);
-    this.keyDirLight.castShadow = true;
-    // 1024x1024 PCF shadow map cuts shadow pass fill-rate by 4x while staying crisp across platforms
-    this.keyDirLight.shadow.mapSize.set(1024, 1024);
+    this.keyDirLight.castShadow = qualityConfig.shadowsEnabled;
+    const shadowSize = qualityConfig.shadowMapSize > 0 ? qualityConfig.shadowMapSize : 1024;
+    this.keyDirLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.keyDirLight.shadow.camera.near = 1;
     this.keyDirLight.shadow.camera.far = 48;
     this.keyDirLight.shadow.camera.left = -18;
@@ -310,7 +367,7 @@ export class StationManager {
     this.targetOutdoorFactor = clamped;
     if (instant) {
       this.outdoorFactor = clamped;
-      this.applyAtmosphericLighting();
+      this.applyAtmosphericLighting(true);
     }
   }
 
@@ -320,10 +377,14 @@ export class StationManager {
   }
 
   public setStationOffsetZ(z: number): void {
+    const prevZ = this.activeStation ? this.activeStation.root.position.z : 0;
     if (this.activeStation) {
       this.activeStation.root.position.z = z;
     }
     this.stationLightRig.position.z = z;
+    if (Math.abs(z - prevZ) > 1e-4 && Math.abs(z) < 96) {
+      this.engine.requestShadowUpdate();
+    }
   }
 
   public getStationOffsetZ(): number {
@@ -385,13 +446,15 @@ export class StationManager {
     this.activeStation.root.position.z = 0;
     this.stationLightRig.position.z = 0;
     this.scene.add(this.activeStation.root);
+    this.engine.syncObjectMaterialsForQuality(this.activeStation.root);
     this.configureLightingForStructure(isViaduct);
+    this.engine.requestShadowUpdate();
 
     if (mode === 'inTrain') {
       // Mid-ride pre-swap happens while the train is still inside an underground tunnel (~255m out):
       // NEVER snap outdoorFactor to 1 prematurely; keep current tunnel outdoorFactor synchronized!
       this.activeStation.setOutdoorFactor(this.outdoorFactor);
-      this.applyAtmosphericLighting();
+      this.applyAtmosphericLighting(true);
       return;
     }
 
@@ -438,7 +501,7 @@ export class StationManager {
   }
 
   public update(deltaTime: number, scaledDeltaTime: number, simSeconds: number): void {
-    const foot = this.player.getFootPosition();
+    const foot = this.player.copyFootPosition(this.scratchFoot);
 
     // Automatically update playerZone between CONCOURSE (|y| >= 2.5) and PLATFORM (|y| < 2.5)
     if (this.metroState.playerZone !== 'TRAIN') {
@@ -464,15 +527,33 @@ export class StationManager {
       this.outdoorFactor = 1;
     }
 
-    this.applyAtmosphericLighting();
+    this.applyAtmosphericLighting(false);
     this.activeStation?.update(deltaTime, scaledDeltaTime, foot, simSeconds);
   }
 
-  private applyAtmosphericLighting(): void {
+  private applyAtmosphericLighting(force = false): void {
     const of = this.outdoorFactor;
     const rootZ = this.getStationOffsetZ();
-    const stationProximity = 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 52, 130);
     const inTrain = this.metroState.playerZone === 'TRAIN';
+    const qualityConfig = this.engine.getQualityConfig();
+
+    if (
+      !force &&
+      Math.abs(of - this.lastAtmOutdoor) < 1e-5 &&
+      Math.abs(rootZ - this.lastAtmRootZ) < 1e-4 &&
+      inTrain === this.lastAtmInTrain &&
+      qualityConfig.id === this.lastAtmQuality
+    ) {
+      return;
+    }
+
+    const outdoorChanged = Math.abs(of - this.lastAtmOutdoor) >= 1e-4;
+    this.lastAtmOutdoor = of;
+    this.lastAtmRootZ = rootZ;
+    this.lastAtmInTrain = inTrain;
+    this.lastAtmQuality = qualityConfig.id;
+
+    const stationProximity = 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 52, 130);
 
     // Strictly switch IBL environment map: underground tunnels/stations NEVER keep daylight sky IBL
     const desiredEnv =
@@ -487,12 +568,22 @@ export class StationManager {
       this.scene.background.copy(this.tunnelBgColor).lerp(this.viaductBgColor, of);
     }
 
+    const fogScale = qualityConfig.fogScale;
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.copy(this.tunnelBgColor).lerp(this.viaductFogColor, of);
-      const undergroundNear = 24 + stationProximity * (58 - 24);
-      const undergroundFar = 96 + stationProximity * (124 - 96);
-      this.scene.fog.near = undergroundNear + of * (145 - undergroundNear);
-      this.scene.fog.far = undergroundFar + of * (340 - undergroundFar);
+      const undergroundNear = (24 + stationProximity * (58 - 24)) * fogScale;
+      const undergroundFar = (96 + stationProximity * (124 - 96)) * fogScale;
+      const viaductNear = 145 * fogScale;
+      const viaductFar = 340 * fogScale;
+      this.scene.fog.near = undergroundNear + of * (viaductNear - undergroundNear);
+      this.scene.fog.far = undergroundFar + of * (viaductFar - undergroundFar);
+    }
+
+    // Trim far clipping plane underground in Low/Medium presets while preserving 380m for the 320m viaduct sky dome
+    const desiredCameraFar = of < 0.01 ? qualityConfig.undergroundCameraFar : VIADUCT_CAMERA_FAR;
+    if (this.engine.camera.far !== desiredCameraFar) {
+      this.engine.camera.far = desiredCameraFar;
+      this.engine.camera.updateProjectionMatrix();
     }
 
     this.hemiLight.color.copy(this.undergroundHemiSky).lerp(this.viaductHemiSky, of);
@@ -508,6 +599,10 @@ export class StationManager {
     const undergroundKey = stationProximity * STATION_KEY_INTENSITY;
     const viaductKey = inTrain ? VIADUCT_TRAIN_KEY_INTENSITY : VIADUCT_KEY_INTENSITY;
     this.keyDirLight.intensity = undergroundKey * (1 - of) + viaductKey * of;
+
+    if (outdoorChanged || force) {
+      this.engine.requestShadowUpdate();
+    }
 
     const undergroundEnv =
       TUNNEL_ENV_INTENSITY + stationProximity * (STATION_ENV_INTENSITY - TUNNEL_ENV_INTENSITY);
@@ -530,6 +625,7 @@ export class StationManager {
   }
 
   public dispose(): void {
+    this.unsubscribeQuality();
     if (this.activeStation) {
       this.scene.remove(this.activeStation.root);
       this.activeStation.dispose();

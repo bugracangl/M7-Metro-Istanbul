@@ -1,3 +1,9 @@
+import {
+  GRAPHICS_QUALITY_ORDER,
+  GRAPHICS_QUALITY_PRESETS,
+  type GpuRendererInfo,
+  type GraphicsQuality,
+} from '../core/GameEngine';
 import { M7_STATIONS } from '../data/stations';
 import type { MetroState } from '../state/MetroState';
 
@@ -10,6 +16,14 @@ export interface HudCallbacks {
   onJumpStation: (stationIndex: number) => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
+  onGraphicsQualityChange: (quality: GraphicsQuality) => void;
+}
+
+export interface HudInitialSettings {
+  volume: number;
+  muted: boolean;
+  graphicsQuality: GraphicsQuality;
+  gpuInfo: GpuRendererInfo;
 }
 
 export class HUD {
@@ -28,6 +42,8 @@ export class HUD {
   private readonly volumeSlider: HTMLInputElement;
   private readonly volumeValueEl: HTMLSpanElement;
   private readonly muteToggleBtn: HTMLButtonElement;
+  private readonly qualityHintEl: HTMLSpanElement;
+  private readonly qualityButtons = new Map<GraphicsQuality, HTMLButtonElement>();
 
   private readonly debugStationEl: HTMLSpanElement;
   private readonly debugDirectionEl: HTMLSpanElement;
@@ -36,17 +52,20 @@ export class HUD {
   private readonly debugSpeedEl: HTMLSpanElement;
   private readonly debugEtaEl: HTMLSpanElement;
   private readonly debugTimeScaleEl: HTMLSpanElement;
+  private readonly debugQualityEl: HTMLSpanElement;
+  private readonly debugGpuEl: HTMLSpanElement;
   private readonly debugFpsEl: HTMLSpanElement;
 
   private lastSpeedText = '';
   private lastEtaText = '';
+  private lastFps = -1;
   private debugVisible = false;
   private mode: OverlayMode = 'START';
 
   constructor(
     private readonly state: MetroState,
     callbacks: HudCallbacks,
-    initialAudio: { volume: number; muted: boolean },
+    initialSettings: HudInitialSettings,
   ) {
     this.root = document.createElement('div');
     this.root.id = 'hud-root';
@@ -191,6 +210,42 @@ export class HUD {
     jumpRow.append(this.pauseStationSelect, jumpButton);
     jumpGroup.append(jumpLabel, jumpRow);
 
+    // Graphics Quality preset selector (applies live at runtime without reload)
+    const qualityGroup = document.createElement('div');
+    qualityGroup.className = 'field-group';
+
+    const qualityHeader = document.createElement('div');
+    qualityHeader.className = 'field-header';
+    const qualityLabel = document.createElement('span');
+    qualityLabel.id = 'graphics-quality-label';
+    qualityLabel.className = 'field-label';
+    qualityLabel.textContent = 'Grafik Kalitesi';
+    this.qualityHintEl = document.createElement('span');
+    this.qualityHintEl.className = 'quality-hint';
+    qualityHeader.append(qualityLabel, this.qualityHintEl);
+
+    const qualitySegmented = document.createElement('div');
+    qualitySegmented.className = 'quality-segmented';
+    qualitySegmented.setAttribute('role', 'group');
+    qualitySegmented.setAttribute('aria-labelledby', 'graphics-quality-label');
+
+    for (const presetId of GRAPHICS_QUALITY_ORDER) {
+      const preset = GRAPHICS_QUALITY_PRESETS[presetId];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = `quality-${presetId}`;
+      btn.className = 'quality-option';
+      btn.textContent = preset.labelTr;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => {
+        callbacks.onGraphicsQualityChange(presetId);
+      });
+      this.qualityButtons.set(presetId, btn);
+      qualitySegmented.appendChild(btn);
+    }
+
+    qualityGroup.append(qualityHeader, qualitySegmented);
+
     // Master volume + Mute controls
     const audioGroup = document.createElement('div');
     audioGroup.className = 'field-group';
@@ -229,7 +284,7 @@ export class HUD {
     audioRow.append(this.volumeSlider, this.muteToggleBtn);
     audioGroup.append(audioHeader, audioRow);
 
-    pauseCard.append(pauseHeader, resumeButton, jumpGroup, audioGroup);
+    pauseCard.append(pauseHeader, resumeButton, jumpGroup, qualityGroup, audioGroup);
     this.pauseOverlay.appendChild(pauseCard);
 
     // =========================================================================
@@ -260,7 +315,25 @@ export class HUD {
     this.debugSpeedEl = this.createDebugRow('Hız');
     this.debugEtaEl = this.createDebugRow('Varış');
     this.debugTimeScaleEl = this.createDebugRow('Zaman');
+    this.debugQualityEl = this.createDebugRow('Kalite');
+    this.debugGpuEl = this.createDebugRow('GPU');
+    this.debugGpuEl.textContent = initialSettings.gpuInfo.shortRenderer;
+    this.debugGpuEl.title = initialSettings.gpuInfo.rawRenderer;
+    this.debugGpuEl.classList.add('debug-gpu-val');
+    if (initialSettings.gpuInfo.isSoftwareRenderer) {
+      this.debugGpuEl.classList.add('debug-gpu-software');
+    }
     this.debugFpsEl = this.createDebugRow('FPS');
+
+    if (initialSettings.gpuInfo.isSoftwareRenderer) {
+      const swWarning = document.createElement('div');
+      swWarning.className = 'debug-gpu-warning';
+      swWarning.setAttribute('role', 'status');
+      swWarning.textContent = `⚠ Yazılım Render (${initialSettings.gpuInfo.shortRenderer})`;
+      swWarning.title = initialSettings.gpuInfo.rawRenderer;
+      this.debugOverlay.appendChild(swWarning);
+    }
+
     this.updateTrainTelemetry(0, null);
 
     this.root.append(
@@ -273,7 +346,8 @@ export class HUD {
       this.startOverlay,
     );
 
-    this.syncAudioUI(initialAudio.volume, initialAudio.muted);
+    this.syncAudioUI(initialSettings.volume, initialSettings.muted);
+    this.syncGraphicsQuality(initialSettings.graphicsQuality);
     this.syncState();
     this.state.subscribe(() => this.syncState());
   }
@@ -311,13 +385,32 @@ export class HUD {
     this.muteBadge.classList.toggle('hidden', !muted);
   }
 
+  public syncGraphicsQuality(quality: GraphicsQuality): void {
+    const preset = GRAPHICS_QUALITY_PRESETS[quality];
+    this.qualityHintEl.textContent = preset.hintTr;
+    this.debugQualityEl.textContent = preset.labelTr;
+
+    for (const [id, btn] of this.qualityButtons) {
+      const isActive = id === quality;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
+  }
+
   public toggleDebug(): void {
     this.debugVisible = !this.debugVisible;
     this.debugOverlay.classList.toggle('hidden', !this.debugVisible);
+    if (this.debugVisible && this.lastFps >= 0) {
+      this.debugFpsEl.textContent = String(this.lastFps);
+    }
   }
 
   public updateFps(fps: number): void {
-    this.debugFpsEl.textContent = String(fps);
+    if (fps === this.lastFps) return;
+    this.lastFps = fps;
+    if (this.debugVisible) {
+      this.debugFpsEl.textContent = String(fps);
+    }
   }
 
   public updateTrainTelemetry(speedKmh: number, etaSec: number | null): void {

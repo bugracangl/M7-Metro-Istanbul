@@ -172,6 +172,13 @@ export class PlayerController {
     return { x: this.footX, y: this.footY, z: this.footZ };
   }
 
+  public copyFootPosition(out: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+    out.x = this.footX;
+    out.y = this.footY;
+    out.z = this.footZ;
+    return out;
+  }
+
   public translateBy(dx: number, dz: number): void {
     this.footX += dx;
     this.footZ += dz;

@@ -541,7 +541,7 @@ export class TunnelSystem {
   private readonly portalTransitions: Array<{ s: number; flipY: boolean }> = [];
 
   // Track & route state
-  private trackXs: number[] = [-7.1, 7.1];
+  private trackXs: readonly number[] = [-7.1, 7.1];
   private activeTrackX = -7.1;
   private mode: 'station' | 'ride' = 'station';
   private stationIndex = 10;
@@ -549,6 +549,8 @@ export class TunnelSystem {
   private rideSCanon = 0;
   private lastBuildKey = '';
   private currentCurvature = 0;
+  private readonly scratchApproachPose = { dx: 0, z: 0, yaw: 0 };
+  private readonly scratchCurveSpan = { sRef: 0, sSnap: 0 };
 
   // Shared materials
   private readonly concreteMat: THREE.MeshStandardMaterial;
@@ -743,8 +745,8 @@ export class TunnelSystem {
     this.rebuildCorridors();
   }
 
-  public configure(trackXs: number[], stationIndex?: number, activeTrackX?: number): void {
-    this.trackXs = [...trackXs];
+  public configure(trackXs: readonly number[], stationIndex?: number, activeTrackX?: number): void {
+    this.trackXs = trackXs;
     if (stationIndex !== undefined) {
       this.stationIndex = stationIndex;
     }
@@ -759,12 +761,12 @@ export class TunnelSystem {
 
   public setStationMode(
     stationIndex: number,
-    trackXs: number[],
+    trackXs: readonly number[],
     activeTrackX?: number,
   ): void {
     this.mode = 'station';
     this.stationIndex = stationIndex;
-    this.trackXs = [...trackXs];
+    this.trackXs = trackXs;
     this.activeTrackX =
       activeTrackX !== undefined ? activeTrackX : (trackXs[0] ?? -7.1);
     this.currentCurvature = 0;
@@ -776,13 +778,13 @@ export class TunnelSystem {
     segmentIndex: number,
     sCanonTrain: number,
     activeTrackX: number,
-    trackXs: number[],
+    trackXs: readonly number[],
   ): void {
     this.mode = 'ride';
     this.rideSegmentIndex = segmentIndex;
     this.rideSCanon = sCanonTrain;
     this.activeTrackX = activeTrackX;
-    this.trackXs = [...trackXs];
+    this.trackXs = trackXs;
     this.rebuildCorridors();
   }
 
@@ -844,12 +846,18 @@ export class TunnelSystem {
     zOffset: number,
   ): { dx: number; z: number; yaw: number } {
     if (Math.abs(zOffset) <= 72) {
-      return { dx: 0, z: zOffset, yaw: 0 };
+      this.scratchApproachPose.dx = 0;
+      this.scratchApproachPose.z = zOffset;
+      this.scratchApproachPose.yaw = 0;
+      return this.scratchApproachPose;
     }
     const sign = zOffset >= 0 ? 1 : -1;
     const seg = getRouteSegment(sign > 0 ? stationIndex : stationIndex - 1);
     if (!seg) {
-      return { dx: 0, z: zOffset, yaw: 0 };
+      this.scratchApproachPose.dx = 0;
+      this.scratchApproachPose.z = zOffset;
+      this.scratchApproachPose.yaw = 0;
+      return this.scratchApproachPose;
     }
 
     const step = 4.0;
@@ -871,7 +879,10 @@ export class TunnelSystem {
       curD += ds;
     }
 
-    return { dx: x, z, yaw: theta };
+    this.scratchApproachPose.dx = x;
+    this.scratchApproachPose.z = z;
+    this.scratchApproachPose.yaw = theta;
+    return this.scratchApproachPose;
   }
 
   public setStationHole(centerZ: number | null): void {
@@ -1191,7 +1202,9 @@ export class TunnelSystem {
       }
     }
 
-    return { sRef, sSnap };
+    this.scratchCurveSpan.sRef = sRef;
+    this.scratchCurveSpan.sSnap = sSnap;
+    return this.scratchCurveSpan;
   }
 
   /**
@@ -1330,7 +1343,7 @@ export class TunnelSystem {
   }
 
   private rebuildCorridors(): void {
-    const key = `${this.mode}|${this.stationIndex}|${this.rideSegmentIndex}|${this.rideSCanon.toFixed(3)}|${this.activeTrackX.toFixed(2)}|${this.trackXs.join(',')}`;
+    const key = `${this.mode}|${this.stationIndex}|${this.rideSegmentIndex}|${this.rideSCanon.toFixed(3)}|${this.activeTrackX.toFixed(2)}|${this.trackXs.length}`;
     if (key === this.lastBuildKey) return;
     this.lastBuildKey = key;
 
@@ -1424,7 +1437,7 @@ export class TunnelSystem {
         corridor.ribs.setMatrixAt(ribCount++, this.dummy.matrix);
       }
       corridor.ribs.count = ribCount;
-      corridor.ribs.instanceMatrix.needsUpdate = true;
+      if (ribCount > 0) corridor.ribs.instanceMatrix.needsUpdate = true;
 
       // --- Instanced Concrete Sleepers (continuous across tunnels AND viaducts!) ---
       let sleeperCount = 0;
@@ -1442,7 +1455,7 @@ export class TunnelSystem {
         corridor.sleepers.setMatrixAt(sleeperCount++, this.dummy.matrix);
       }
       corridor.sleepers.count = sleeperCount;
-      corridor.sleepers.instanceMatrix.needsUpdate = true;
+      if (sleeperCount > 0) corridor.sleepers.instanceMatrix.needsUpdate = true;
 
       // --- Instanced Cool-White Tunnel Luminaires (every 12m along outer arch curve) ---
       let lightCount = 0;
@@ -1462,7 +1475,7 @@ export class TunnelSystem {
         corridor.whiteLights.setMatrixAt(lightCount++, this.dummy.matrix);
       }
       corridor.whiteLights.count = lightCount;
-      corridor.whiteLights.instanceMatrix.needsUpdate = true;
+      if (lightCount > 0) corridor.whiteLights.instanceMatrix.needsUpdate = true;
 
       // --- Instanced Warm Amber Tunnel Guide Beacons (every 24m along lower inner wall) ---
       let amberCount = 0;
@@ -1482,7 +1495,7 @@ export class TunnelSystem {
         corridor.amberLights.setMatrixAt(amberCount++, this.dummy.matrix);
       }
       corridor.amberLights.count = amberCount;
-      corridor.amberLights.instanceMatrix.needsUpdate = true;
+      if (amberCount > 0) corridor.amberLights.instanceMatrix.needsUpdate = true;
 
       // --- Instanced Open-Air Viaduct Overhead Catenary Gantries & Structural Piers ---
       let gantryCount = 0;
@@ -1515,9 +1528,9 @@ export class TunnelSystem {
         }
       }
       corridor.gantries.count = gantryCount;
-      corridor.gantries.instanceMatrix.needsUpdate = true;
+      if (gantryCount > 0) corridor.gantries.instanceMatrix.needsUpdate = true;
       corridor.piers.count = pierCount;
-      corridor.piers.instanceMatrix.needsUpdate = true;
+      if (pierCount > 0) corridor.piers.instanceMatrix.needsUpdate = true;
 
       // --- Concrete Tunnel Portal Headwalls at Exact Viaduct↔Tunnel Mouths ---
       for (let p = 0; p < 2; p++) {

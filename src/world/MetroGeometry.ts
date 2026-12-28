@@ -56,14 +56,14 @@ export function getStationTrackX(
   return getTrackX(layout, d);
 }
 
-export function getStationTrackXs(layout: StationLayout): number[] {
-  if (layout === 'side_tunnel') {
-    return [SIDE_TUNNEL_PAKS_X - TRACK_OFFSET_FROM_PAKS];
-  }
-  return [
-    -(ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS),
-    ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS,
-  ];
+const SIDE_TUNNEL_TRACK_XS: readonly number[] = [SIDE_TUNNEL_PAKS_X - TRACK_OFFSET_FROM_PAKS];
+const ISLAND_TRACK_XS: readonly number[] = [
+  -(ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS),
+  ISLAND_PAKS_X + TRACK_OFFSET_FROM_PAKS,
+];
+
+export function getStationTrackXs(layout: StationLayout): readonly number[] {
+  return layout === 'side_tunnel' ? SIDE_TUNNEL_TRACK_XS : ISLAND_TRACK_XS;
 }
 
 export function getPaksSideFor(layout: StationLayout, d: MetroDirection): PaksSide | 'both' {

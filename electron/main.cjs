@@ -5,6 +5,12 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Force hardware GPU acceleration so laptops don't fall back to CPU software rendering (SwiftShader)
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('force_high_performance_gpu');
+
 // Ensure Web Audio API playback starts cleanly without extra user gesture friction
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 

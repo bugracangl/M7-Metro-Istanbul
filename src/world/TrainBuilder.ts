@@ -1923,7 +1923,7 @@ export class TrainBuilder {
         blackBands,
         glasses,
         stripes,
-        openRatio: 0,
+        openRatio: -1,
         doorColliders: [],
         collidersRemoved: false,
       };
@@ -1933,33 +1933,45 @@ export class TrainBuilder {
     const rightDoors = createSideDoors('right', 1);
 
     const updateDoorVisuals = (sd: SideDoorsRuntime, ratio: number): void => {
-      sd.openRatio = Math.max(0, Math.min(1, ratio));
-      const slide = sd.openRatio * DOOR_SLIDE;
+      const clamped = Math.max(0, Math.min(1, ratio));
+      if (Math.abs(clamped - sd.openRatio) < 1e-5) {
+        return;
+      }
+      sd.openRatio = clamped;
+      const slide = clamped * DOOR_SLIDE;
       // Inner face at 1.490 (> car exterior face 1.480 -> ZERO pocket clipping when open!)
       const x = sd.xSign * 1.508;
       // Exterior-only cladding sits strictly on the outside face (1.531) -> ZERO interior bleed-through!
       const extCladX = sd.xSign * 1.531;
 
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+
       let idx = 0;
       for (let i = 0; i < DOOR_CENTERS_Z.length; i++) {
         const dz = DOOR_CENTERS_Z[i];
-        const leafZs = [dz - 0.35 - slide, dz + 0.35 + slide];
-        for (const lz of leafZs) {
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
+        const leftLeafZ = dz - 0.35 - slide;
+        const rightLeafZ = dz + 0.35 + slide;
 
-          dummy.position.set(x, 0, lz);
-          dummy.updateMatrix();
-          sd.frames.setMatrixAt(idx, dummy.matrix);
-          sd.glasses.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(x, 0, leftLeafZ);
+        dummy.updateMatrix();
+        sd.frames.setMatrixAt(idx, dummy.matrix);
+        sd.glasses.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(extCladX, 0, leftLeafZ);
+        dummy.updateMatrix();
+        sd.blackBands.setMatrixAt(idx, dummy.matrix);
+        sd.stripes.setMatrixAt(idx, dummy.matrix);
+        idx++;
 
-          dummy.position.set(extCladX, 0, lz);
-          dummy.updateMatrix();
-          sd.blackBands.setMatrixAt(idx, dummy.matrix);
-          sd.stripes.setMatrixAt(idx, dummy.matrix);
-
-          idx++;
-        }
+        dummy.position.set(x, 0, rightLeafZ);
+        dummy.updateMatrix();
+        sd.frames.setMatrixAt(idx, dummy.matrix);
+        sd.glasses.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(extCladX, 0, rightLeafZ);
+        dummy.updateMatrix();
+        sd.blackBands.setMatrixAt(idx, dummy.matrix);
+        sd.stripes.setMatrixAt(idx, dummy.matrix);
+        idx++;
       }
       sd.frames.instanceMatrix.needsUpdate = true;
       sd.blackBands.instanceMatrix.needsUpdate = true;
