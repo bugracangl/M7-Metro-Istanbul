@@ -1245,12 +1245,14 @@ export class TrainBuilder {
         doorIndParts.push(boxPart(0.026, 0.032, 0.42, sx * 1.34, 1.985, dOff));
         doorIndParts.push(boxPart(0.026, 0.04, 0.42, sx * 1.488, 2.04, dOff));
 
-        // Wide Recessed Above-Door Dynamic Route Map (DRM) LCD (1.32m x 0.26m, 1536:304 aspect)
-        // Bezel outer face at sx*1.328; LCD face at sx*1.310 (+0.018m clearance -> ZERO Z-fighting!)
-        windowTrimParts.push(boxPart(0.028, 0.285, 1.38, sx * 1.342, 2.165, dOff));
-        const drmPlane = new THREE.PlaneGeometry(1.32, 0.26);
+        // Wide Recessed Above-Door Dynamic Route Map (DRM) LCD (1.04m x 0.206m, 1536:304 aspect)
+        // Positioned at y=2.126 so bezel [2.014..2.238] & LCD [2.023..2.229] sit cleanly below
+        // the roof-shoulder ceiling overhang (y_min=2.260 at x=±1.27) and above the door indicator (y_max=2.001).
+        // Bezel outer face at sx*1.332; LCD face at sx*1.320 (+0.012m clearance -> ZERO Z-fighting!)
+        windowTrimParts.push(boxPart(0.024, 0.224, 1.10, sx * 1.344, 2.126, dOff));
+        const drmPlane = new THREE.PlaneGeometry(1.04, 0.206);
         drmPlane.rotateY(sx > 0 ? -Math.PI / 2 : Math.PI / 2);
-        drmPlane.translate(sx * 1.310, 2.165, dOff);
+        drmPlane.translate(sx * 1.320, 2.126, dOff);
         drmLcdParts.push(drmPlane);
 
         // Doorway flanking angled stainless stanchion poles + flush trapezoidal clear glass wind-screens
@@ -1701,15 +1703,9 @@ export class TrainBuilder {
     noseBlackParts.push(boxPart(0.95, 0.025, 0.03, 0.05, 1.00, 1.49, 0, 0, -0.05));
     noseBlackParts.push(cylPart(0.025, 0.025, 0.05, 8, -0.40, 0.99, 1.48, Math.PI / 2));
 
-    // --- 3f. Interior Driverless Observation Console, Sealed Ceiling Coves & Passenger Barrier ---
+    // --- 3f. Interior Driverless Observation Console & Sealed Ceiling Coves ---
     noseConsoleParts.push(boxPart(2.58, 0.84, 0.68, 0, 0.47, 0.86));
     noseConsoleParts.push(boxPart(2.54, 0.09, 0.56, 0, 0.91, 1.04, 0.16));
-    noseStainlessParts.push(
-      cylPart(0.022, 0.022, 2.56, 10, 0, 1.24, 0.40, 0, 0, Math.PI / 2),
-    );
-    noseStainlessParts.push(cylPart(0.018, 0.018, 0.42, 8, -1.22, 1.04, 0.40));
-    noseStainlessParts.push(cylPart(0.018, 0.018, 0.42, 8, 1.22, 1.04, 0.40));
-    noseStainlessParts.push(cylPart(0.018, 0.018, 0.42, 8, 0, 1.04, 0.40));
 
     // Sealed interior nose ceiling coves & header soffit (clears curved ceiling crown y=2.40 completely!)
     for (const sx of [-1, 1]) {
@@ -1742,12 +1738,6 @@ export class TrainBuilder {
     // Swept raked transparent driverless panoramic front windshield (crystal clear from inside!)
     const windshieldGeo = trackGeo(boxPart(2.44, 1.32, 0.028, 0, 1.58, 1.33, -0.18));
     addNoseInstanced(windshieldGeo, windshieldMat);
-
-    // Clear glass safety partition below the passenger front lean rail
-    addNoseInstanced(
-      trackGeo(boxPart(2.48, 0.34, 0.02, 0, 1.06, 0.40)),
-      handrailGlassMat,
-    );
 
     // Recessed dark glossy oval/pill bezel + glowing amber dot-matrix LED destination sign (+0.017m separation!)
     const pillRimGeo = trackGeo(new THREE.CircleGeometry(0.66, 36));

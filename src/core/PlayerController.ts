@@ -26,9 +26,9 @@ export interface WalkableSurface {
 
 type LockChangeListener = (locked: boolean) => void;
 
-const EYE_HEIGHT = 1.70;
+const EYE_HEIGHT = 1.59;
 const PLAYER_RADIUS = 0.32;
-const PLAYER_HEIGHT = 1.80;
+const PLAYER_HEIGHT = 1.71;
 const STEP_CLEARANCE = 0.25;
 const MAX_STEP_UP = 0.55;
 
