@@ -179,6 +179,59 @@ function bootstrap(): void {
     hud.updateFps(fps);
   });
 
+  // Renderer & simulation diagnostics (threejs-debug-profiler standard)
+  const diag = {
+    renderer: engine.renderer.info,
+    get state() {
+      const foot = player.getFootPosition();
+      const { speedKmh, etaSec } = trainController.getTelemetry();
+      return {
+        stationIndex: metroState.currentStationIndex,
+        stationName: metroState.getCurrentStation().name,
+        structureType: metroState.getCurrentStation().structureType,
+        direction: metroState.direction,
+        serviceLine: metroState.serviceLine,
+        trainPhase: metroState.trainPhase,
+        playerZone: metroState.playerZone,
+        speedKmh,
+        etaSec,
+        foot,
+      };
+    },
+    ...(import.meta.env.DEV
+      ? {
+          jumpToStation: (idx: number) => jumpToStation(idx, true),
+          setCamera: (x: number, y: number, z: number, lx: number, ly: number, lz: number) => {
+            player.setPosition(x, y, z);
+            player.lookAt(lx, ly, lz);
+          },
+          stepSim: (seconds: number, step = 0.05) => {
+            const steps = Math.max(1, Math.ceil(seconds / step));
+            const dt = seconds / steps;
+            for (let i = 0; i < steps; i++) {
+              metroState.simTimeSeconds += dt;
+              trainController.update(dt, dt);
+              stationManager.update(dt, dt, metroState.simTimeSeconds);
+            }
+          },
+          stepPlayer: (seconds: number, step = 0.02) => {
+            const steps = Math.max(1, Math.ceil(seconds / step));
+            const dt = seconds / steps;
+            for (let i = 0; i < steps; i++) {
+              player.update(dt);
+              trainController.update(dt, 0);
+            }
+          },
+          teleportCycle: () => trainController.devTeleportCycle(),
+          lockPlayer: () => {
+            hasStarted = true;
+            player.lock();
+          },
+        }
+      : {}),
+  };
+  (window as unknown as Record<string, unknown>).__THREE_GAME_DIAGNOSTICS__ = diag;
+
   engine.start();
 }
 

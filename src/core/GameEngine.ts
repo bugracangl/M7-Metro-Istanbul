@@ -35,7 +35,7 @@ export class GameEngine {
     const height = Math.max(1, window.innerHeight);
     const pixelRatio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
 
-    this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 250);
+    this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 380);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,

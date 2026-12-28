@@ -419,7 +419,9 @@ export class StationManager {
     this.stationLightRig.position.z = rootZ;
 
     const isViaduct = this.activeStation?.structureType === 'viaduct';
-    const k = 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 58, 152);
+    const k = isViaduct
+      ? 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 132, 198)
+      : 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 58, 152);
 
     if (isViaduct) {
       if (this.scene.background instanceof THREE.Color) {

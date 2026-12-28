@@ -70,7 +70,7 @@ const ACCEL_T = 15;
 const BRAKE_T = 17;
 const VMAX = 22.2222; // ~80 km/h
 const S_TOTAL = VMAX * 104; // 2311.1088 m
-const PRESWAP_T = 15;
+const PRESWAP_T = 20;
 const DEPART_ACCEL = 1.1;
 const DEPART_HIDE = 260;
 const PARK = 1000;
@@ -142,6 +142,7 @@ export class TrainController {
   private accelMps2 = 0;
 
   private rideT = 0;
+  private rideSegmentIndex = 10;
   private nextStationIndex = 10;
   private preSwapped = false;
   private approachingAnnounced = false;
@@ -156,6 +157,7 @@ export class TrainController {
 
   private realTime = 0;
   private smoothedPitch = 0;
+  private smoothedRoll = 0;
   private lastEmittedSpeedRatio = -1;
   private teleportSlot = 0;
 
@@ -184,13 +186,17 @@ export class TrainController {
     scene.add(this.train.root);
 
     this.tunnel = new TunnelSystem(scene);
+    this.refreshTrack();
+
     const active = this.stationManager.getActiveStation();
     const layout = active ? active.layout : 'island';
-    this.tunnel.configure(getStationTrackXs(layout));
+    this.tunnel.setStationMode(
+      this.metroState.currentStationIndex,
+      getStationTrackXs(layout),
+      this.trackX,
+    );
     this.tunnel.setStationHole(0);
-    this.tunnel.setScroll(0);
 
-    this.refreshTrack();
     this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
     this.setInternalState('WAITING');
@@ -267,7 +273,9 @@ export class TrainController {
     this.doorRatio = 0;
     this.train.setTrainDoorsOpen('both', 0);
     this.stationManager.getActiveStation()?.setDoorsOpen('both', 0);
-    this.player.setCameraMotionOffsets(0, 0);
+    this.smoothedPitch = 0;
+    this.smoothedRoll = 0;
+    this.player.setCameraMotionOffsets(0, 0, 0);
     this.speedMps = 0;
     this.accelMps2 = 0;
     this.approachingAnnounced = false;
@@ -280,13 +288,16 @@ export class TrainController {
     this.stationManager.getActiveStation()?.setDoorsOpen('both', 0);
     this.stationManager.setStationOffsetZ(0);
 
+    this.refreshTrack();
     const active = this.stationManager.getActiveStation();
     const layout = active ? active.layout : 'island';
-    this.tunnel.configure(getStationTrackXs(layout));
-    this.tunnel.setScroll(0);
+    this.tunnel.setStationMode(
+      this.metroState.currentStationIndex,
+      getStationTrackXs(layout),
+      this.trackX,
+    );
     this.tunnel.setStationHole(0);
 
-    this.refreshTrack();
     this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
     this.speedMps = 0;
@@ -350,6 +361,10 @@ export class TrainController {
 
     // Sync tunnel station cutout hole to current station offset
     this.tunnel.setStationHole(this.stationManager.getStationOffsetZ());
+
+    // Bright forward tunnel headlight pool inside underground tunnels; subdued on daylight viaducts
+    const inDarkTunnel = this.state === 'RIDING' && !this.tunnel.isTrainOnViaduct();
+    this.train.setHeadlightIntensity(inDarkTunnel ? 36 : 4);
 
     // Emit speed ratio changes
     const speedRatio = Math.max(0, Math.min(1, this.speedMps / VMAX));
@@ -432,6 +447,11 @@ export class TrainController {
           this.metroState.serviceLine = desiredService;
           this.metroState.direction = desiredDir;
           this.refreshTrack();
+          this.tunnel.setStationMode(
+            stationIndex,
+            getStationTrackXs(active ? active.layout : 'island'),
+            this.trackX,
+          );
           this.train.setDirection(this.arrivalSign, this.arrivingDestination);
           if (switchedService && stationIndex === MECIDIYEKOY_STATION_INDEX) {
             this.etaSec = Math.max(ARRIVAL_T + 2, Math.min(this.etaSec, TRANSFER_ETA));
@@ -450,7 +470,10 @@ export class TrainController {
         this.stateTimer += sdt;
         const u = Math.min(1, this.stateTimer / ARRIVAL_T);
         const rem = 1 - u;
-        this.train.root.position.set(this.trackX, 0, -this.arrivalSign * ARRIVAL_D * rem * rem);
+        const rawZ = -this.arrivalSign * ARRIVAL_D * rem * rem;
+        const pose = this.tunnel.sampleStationApproachPose(stationIndex, rawZ);
+        this.train.root.position.set(this.trackX + pose.dx, 0, pose.z);
+        this.train.root.rotation.set(0, pose.yaw, 0);
         this.speedMps = (2 * ARRIVAL_D * rem) / ARRIVAL_T;
         this.accelMps2 = 0;
         this.etaSec = Math.max(0, ARRIVAL_T - this.stateTimer);
@@ -535,8 +558,6 @@ export class TrainController {
         this.speedMps = prof.speed;
         this.accelMps2 = prof.accel;
 
-        this.tunnel.setScroll(-this.travelSign * prof.dist);
-
         const remaining = RIDE_T - this.rideT;
         // ~25s before arrival at 1x, scaled safely for 5x/10x so announcements never skip or clip
         const approachTriggerSec = Math.min(
@@ -566,6 +587,17 @@ export class TrainController {
           this.etaSec = Math.max(0, remaining);
         }
 
+        // Update curved 3D tunnel/viaduct around the rock-solid straight walkable train frame
+        const curActive = this.stationManager.getActiveStation();
+        const curLayout = curActive ? curActive.layout : 'island';
+        const sCanonTrain = this.travelSign > 0 ? prof.dist : S_TOTAL - prof.dist;
+        this.tunnel.setRideProgress(
+          this.rideSegmentIndex,
+          sCanonTrain,
+          this.trackX,
+          getStationTrackXs(curLayout),
+        );
+
         if (this.rideT >= RIDE_T) {
           if (!this.preSwapped) {
             this.preSwap(S_TOTAL);
@@ -579,7 +611,10 @@ export class TrainController {
       case 'DEPARTING': {
         this.stateTimer += sdt;
         const s = 0.5 * DEPART_ACCEL * this.stateTimer * this.stateTimer;
-        this.train.root.position.set(this.trackX, 0, this.travelSign * s);
+        const rawZ = this.travelSign * s;
+        const pose = this.tunnel.sampleStationApproachPose(stationIndex, rawZ);
+        this.train.root.position.set(this.trackX + pose.dx, 0, pose.z);
+        this.train.root.rotation.set(0, pose.yaw, 0);
         this.speedMps = DEPART_ACCEL * this.stateTimer;
         this.accelMps2 = DEPART_ACCEL;
 
@@ -597,12 +632,14 @@ export class TrainController {
   }
 
   private enterDocked(fromRide: boolean): void {
-    this.train.root.position.z = 0;
+    this.train.root.position.set(this.trackX, 0, 0);
+    this.train.root.rotation.set(0, 0, 0);
     this.speedMps = 0;
     this.accelMps2 = 0;
     this.train.attachCollision();
 
     const current = this.metroState.getCurrentStation();
+    this.tunnel.setStationMode(current.index, getStationTrackXs(current.layout), this.trackX);
     const serviceLine = this.metroState.serviceLine;
     const isTerminal =
       (serviceLine === 'MAIN' &&
@@ -656,11 +693,12 @@ export class TrainController {
     const dir = this.metroState.direction;
     const [minIdx, maxIdx] = getServiceBounds(serviceLine);
     const step = dir === 'MAHMUTBEY' ? 1 : -1;
-    this.nextStationIndex = Math.max(
-      minIdx,
-      Math.min(maxIdx, this.metroState.currentStationIndex + step),
-    );
+    const fromIdx = this.metroState.currentStationIndex;
+    this.nextStationIndex = Math.max(minIdx, Math.min(maxIdx, fromIdx + step));
+    this.rideSegmentIndex = Math.min(fromIdx, this.nextStationIndex);
     this.travelSign = getTravelSign(dir);
+    this.train.root.position.set(this.trackX, 0, 0);
+    this.train.root.rotation.set(0, 0, 0);
     this.train.setDirection(this.travelSign, getTrainDestination(serviceLine, dir));
     this.rideT = 0;
     this.preSwapped = false;
@@ -684,11 +722,18 @@ export class TrainController {
     }
 
     this.stationManager.loadStation(this.nextStationIndex, 'inTrain');
-    this.tunnel.configure(getStationTrackXs(next.layout));
 
     this.trackX = newX;
     this.platformSide = getTrainPlatformSide(newX);
     this.paksSide = getStationPaksSide(next.index, next.layout, serviceLine, dir);
+
+    const sCanonTrain = this.travelSign > 0 ? currentDist : S_TOTAL - currentDist;
+    this.tunnel.setRideProgress(
+      this.rideSegmentIndex,
+      sCanonTrain,
+      newX,
+      getStationTrackXs(next.layout),
+    );
 
     this.stationManager.setStationOffsetZ(this.travelSign * (S_TOTAL - currentDist));
     this.preSwapped = true;
@@ -751,6 +796,7 @@ export class TrainController {
 
   private parkTrain(): void {
     this.train.root.position.set(this.trackX, 0, -this.arrivalSign * PARK);
+    this.train.root.rotation.set(0, 0, 0);
   }
 
   private setInternalState(next: InternalTrainState): void {
@@ -775,14 +821,25 @@ export class TrainController {
       const pitchTarget =
         clampedAccel * 0.0045 * fwdDot + speedRatio * 0.0005 * Math.sin(this.realTime * 29);
 
+      // Gentle centripetal curve banking feel proportional to κ * v²
+      const kappa = this.tunnel.getCurrentCurvature();
+      const rollTarget = THREE.MathUtils.clamp(
+        -kappa * this.travelSign * this.speedMps * this.speedMps * 0.0065 * fwdDot,
+        -0.013,
+        0.013,
+      );
+
       const blend = 1 - Math.exp(-4 * dt);
       this.smoothedPitch += (pitchTarget - this.smoothedPitch) * blend;
-      this.player.setCameraMotionOffsets(vertical, this.smoothedPitch);
+      this.smoothedRoll += (rollTarget - this.smoothedRoll) * blend;
+      this.player.setCameraMotionOffsets(vertical, this.smoothedPitch, this.smoothedRoll);
     } else {
       const decay = Math.exp(-6 * dt);
       this.smoothedPitch *= decay;
+      this.smoothedRoll *= decay;
       if (Math.abs(this.smoothedPitch) < 1e-6) this.smoothedPitch = 0;
-      this.player.setCameraMotionOffsets(0, this.smoothedPitch);
+      if (Math.abs(this.smoothedRoll) < 1e-6) this.smoothedRoll = 0;
+      this.player.setCameraMotionOffsets(0, this.smoothedPitch, this.smoothedRoll);
     }
   }
 

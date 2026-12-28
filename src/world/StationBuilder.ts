@@ -2329,7 +2329,11 @@ export class StationBuilder {
 
       // Tunnel portal frame collars at both ends (open into continuous TunnelSystem)
       for (const endZ of [-STATION_PORTAL_Z, STATION_PORTAL_Z]) {
-        addBox(trackCenterX, 4.15, endZ, 4.2, 0.65, 0.5, trackDeckMat);
+        if (isViaduct) {
+          addBox(trackCenterX, 4.58, endZ, 4.4, 0.22, 0.22, darkSteelMat);
+        } else {
+          addBox(trackCenterX, 4.15, endZ, 4.2, 0.65, 0.5, trackDeckMat);
+        }
       }
     };
 
@@ -3035,9 +3039,9 @@ export class StationBuilder {
         4.18,
       );
 
-      // --- Lightweight Procedural Istanbul Outdoor Backdrop (Visible Through Full Glass Curtain Walls) ---
+      // --- Lightweight Procedural Istanbul Outdoor Backdrop (Visible Through Full Glass Curtain Walls & Viaduct Approaches) ---
       const skyDome = new THREE.Mesh(
-        trackGeo(new THREE.SphereGeometry(175, 24, 16)),
+        trackGeo(new THREE.SphereGeometry(320, 24, 16)),
         trackMat(
           new THREE.MeshBasicMaterial({
             map: this.sharedViaductSky,
@@ -3058,7 +3062,7 @@ export class StationBuilder {
           metalness: 0.0,
         }),
       );
-      const valleyGround = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(340, 340)), valleyGroundMat);
+      const valleyGround = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(520, 520)), valleyGroundMat);
       valleyGround.rotation.x = -Math.PI / 2;
       valleyGround.position.set(0, -5.95, 0);
       root.add(valleyGround);
@@ -3071,8 +3075,8 @@ export class StationBuilder {
         }),
       );
       for (const sideSign of [-1, 1] as const) {
-        const slope = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(92, 16, 260)), hillsideMat);
-        slope.position.set(sideSign * 78, 3.2, 0);
+        const slope = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(105, 18, 440)), hillsideMat);
+        slope.position.set(sideSign * 82, 3.6, 0);
         slope.rotation.z = sideSign * 0.24;
         root.add(slope);
       }

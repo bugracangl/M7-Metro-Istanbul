@@ -67,6 +67,8 @@ export class PlayerController {
   private extraVertical = 0;
   private targetPitch = 0;
   private appliedPitch = 0;
+  private targetRoll = 0;
+  private appliedRoll = 0;
 
   // Scratch vectors to avoid per-frame allocations
   private readonly forwardVec = new THREE.Vector3();
@@ -176,9 +178,10 @@ export class PlayerController {
     this.syncCameraPosition();
   }
 
-  public setCameraMotionOffsets(vertical: number, pitch: number): void {
+  public setCameraMotionOffsets(vertical: number, pitch: number, roll = 0): void {
     this.extraVertical = vertical;
     this.targetPitch = pitch;
+    this.targetRoll = roll;
   }
 
   public setPosition(x: number, footY: number, z: number): void {
@@ -194,6 +197,7 @@ export class PlayerController {
   public lookAt(x: number, y: number, z: number): void {
     this.camera.lookAt(x, y, z);
     this.appliedPitch = 0;
+    this.appliedRoll = 0;
   }
 
   public update(deltaTime: number): void {
@@ -410,10 +414,16 @@ export class PlayerController {
   }
 
   private applyPitchOffset(): void {
-    const d = this.targetPitch - this.appliedPitch;
-    if (Math.abs(d) > 1e-7) {
-      this.camera.rotateX(d);
+    const dPitch = this.targetPitch - this.appliedPitch;
+    if (Math.abs(dPitch) > 1e-7) {
+      this.camera.rotateX(dPitch);
       this.appliedPitch = this.targetPitch;
+    }
+    if (Math.abs(this.targetRoll - this.appliedRoll) > 1e-6 || Math.abs(this.appliedRoll) > 1e-6) {
+      this.lookEuler.setFromQuaternion(this.camera.quaternion);
+      this.lookEuler.z = this.targetRoll;
+      this.camera.quaternion.setFromEuler(this.lookEuler);
+      this.appliedRoll = this.targetRoll;
     }
   }
 
