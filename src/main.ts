@@ -189,6 +189,7 @@ function bootstrap(): void {
         stationIndex: metroState.currentStationIndex,
         stationName: metroState.getCurrentStation().name,
         structureType: metroState.getCurrentStation().structureType,
+        outdoorFactor: stationManager.getOutdoorFactor(),
         direction: metroState.direction,
         serviceLine: metroState.serviceLine,
         trainPhase: metroState.trainPhase,

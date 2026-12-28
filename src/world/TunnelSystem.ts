@@ -20,7 +20,7 @@ const SEG_COUNT = RING_COUNT - 1;
 const BODY_STRAIGHT_HALF = 45.4; // Keeps entire 90m train [-45, +45] strictly wall-clear
 
 const RIB_SPACING = 4.0;
-const SLEEPER_SPACING = 0.75;
+const SLEEPER_SPACING = 0.95;
 const LIGHT_SPACING = 12.0;
 const AMBER_SPACING = 24.0;
 const GANTRY_SPACING = 20.0;
@@ -55,6 +55,7 @@ interface SweptMeshRuntime {
   idxAttr: THREE.BufferAttribute;
   profile: readonly ProfilePoint[];
   vScale: number;
+  lastIndexState: 'none' | 'all' | 'dynamic';
 }
 
 interface CurveSample {
@@ -113,13 +114,13 @@ function mergeAndDispose(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 
 /**
  * Generates an inward-facing horseshoe TBM concrete tunnel lining profile
- * spanning from floor edges (x = ±2.55, y = -1.15) over the vaulted crown
+ * spanning from floor edges (x = ±2.52, y = -1.15) over the vaulted crown
  * (y = 4.46), plus raised concrete evacuation walkway along the outer side.
+ * Deliberately omits the bottom floor segment so `trackbed` owns y = -1.15 with zero Z-fighting.
  */
 function buildTunnelShellProfile(outerSign: -1 | 1): ProfilePoint[] {
-  // Perimeter points ordered counter-clockwise in XY so inward normals face the train
+  // Open horseshoe arch ordered counter-clockwise in XY (right base -> crown -> left base)
   const raw: Array<[number, number]> = [
-    [-2.52, -1.15],
     [2.52, -1.15],
     [2.68, 0.45],
     [2.68, 1.85],
@@ -148,19 +149,19 @@ function buildTunnelShellProfile(outerSign: -1 | 1): ProfilePoint[] {
     const tx = next[0] - prev[0];
     const ty = next[1] - prev[1];
     const tLen = Math.hypot(tx, ty) || 1;
-    // Inward normal for CCW polygon is (-ty, tx)
+    // Inward normal for CCW horseshoe arch is (-ty, tx)
     const nx = -ty / tLen;
     const ny = tx / tLen;
     pts.push({ x, y, nx, ny, u: accumU * 0.25 });
   }
 
-  // Append evacuation walkway ledge on outerSign side (winding matches (-dy, +dx) normal)
+  // Append evacuation walkway ledge on outerSign side (sealed flush into wall at ±2.64)
   const wxInner = outerSign * 1.78;
-  const wxOuter = outerSign * 2.58;
+  const wxOuter = outerSign * 2.64;
   const walkwayPts: ProfilePoint[] =
     outerSign < 0
       ? [
-          // Top tread (-2.58 -> -1.78 => dx > 0 => +Y up)
+          // Top tread (-2.64 -> -1.78 => dx > 0 => +Y up)
           { x: wxOuter, y: -0.20, nx: 0, ny: 1, u: 0 },
           { x: wxInner, y: -0.20, nx: 0, ny: 1, u: 0.35 },
           // Inner riser (-0.20 -> -1.15 => dy < 0 => +X inward)
@@ -171,7 +172,7 @@ function buildTunnelShellProfile(outerSign: -1 | 1): ProfilePoint[] {
           // Inner riser (-1.15 -> -0.20 => dy > 0 => -X inward)
           { x: wxInner, y: -1.15, nx: -1, ny: 0, u: 0 },
           { x: wxInner, y: -0.20, nx: -1, ny: 0, u: 0.35 },
-          // Top tread (+1.78 -> +2.58 => dx > 0 => +Y up)
+          // Top tread (+1.78 -> +2.64 => dx > 0 => +Y up)
           { x: wxInner, y: -0.20, nx: 0, ny: 1, u: 0.35 },
           { x: wxOuter, y: -0.20, nx: 0, ny: 1, u: 0.7 },
         ];
@@ -466,6 +467,7 @@ function createPortalHeadwall(
   darkTrimMat: THREE.Material,
   hazardMat: THREE.Material,
   geometries: THREE.BufferGeometry[],
+  outerSign: -1 | 1,
 ): THREE.Group {
   const group = new THREE.Group();
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
@@ -473,7 +475,8 @@ function createPortalHeadwall(
     return g;
   };
 
-  // Left & right massive concrete portal buttresses + top lintel brow + side retaining wings
+  // Left & right massive concrete portal buttresses + top lintel brow + outer embankment wing only
+  // (keeps inner center median between parallel ±7.1m tracks completely overlap-free!)
   const concreteGeo = trackGeo(
     mergeAndDispose([
       boxPart(2.2, 7.4, 2.2, -3.75, 2.55, 0),
@@ -481,9 +484,10 @@ function createPortalHeadwall(
       boxPart(9.7, 2.25, 2.4, 0, 5.45, 0),
       // Top concrete parapet cornice cap
       boxPart(10.2, 0.35, 2.75, 0, 6.72, 0),
-      // Sloped retaining embankment wings extending out laterally
-      boxPart(3.4, 5.2, 1.2, -6.2, 1.45, -0.35),
-      boxPart(3.4, 5.2, 1.2, 6.2, 1.45, -0.35),
+      // Outer retaining embankment wing (never crosses center median toward parallel track)
+      boxPart(3.4, 5.2, 1.2, outerSign * 6.2, 1.45, -0.35),
+      // Compact inner transition shoulder stopping cleanly at ±5.85m (< 7.10m track spacing)
+      boxPart(1.1, 4.8, 1.2, -outerSign * 5.3, 1.3, -0.35),
     ]),
   );
   group.add(new THREE.Mesh(concreteGeo, concreteMat));
@@ -501,10 +505,10 @@ function createPortalHeadwall(
   // High-visibility amber-yellow portal clearance markers flanking the mouth
   const hazardGeo = trackGeo(
     mergeAndDispose([
-      boxPart(0.22, 1.5, 0.08, -2.82, 1.45, 1.14),
-      boxPart(0.22, 1.5, 0.08, 2.82, 1.45, 1.14),
-      boxPart(0.22, 1.5, 0.08, -2.82, 1.45, -1.14),
-      boxPart(0.22, 1.5, 0.08, 2.82, 1.45, -1.14),
+      boxPart(0.22, 1.5, 0.08, -2.82, 1.45, 1.16),
+      boxPart(0.22, 1.5, 0.08, 2.82, 1.45, 1.16),
+      boxPart(0.22, 1.5, 0.08, -2.82, 1.45, -1.16),
+      boxPart(0.22, 1.5, 0.08, 2.82, 1.45, -1.16),
     ]),
   );
   group.add(new THREE.Mesh(hazardGeo, hazardMat));
@@ -521,7 +525,7 @@ export class TunnelSystem {
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
 
-  // Reusable per-frame curve sample buffer (zero GC allocations during ride)
+  // Reusable per-frame curve sample buffer & scratch pose (zero GC allocations during ride)
   private readonly samples: CurveSample[] = Array.from({ length: RING_COUNT }, () => ({
     s: 0,
     dz: 0,
@@ -533,6 +537,8 @@ export class TunnelSystem {
     viaduct: false,
   }));
   private readonly dummy = new THREE.Object3D();
+  private readonly scratchPose = { x: 0, z: 0, yaw: 0, cosY: 1, sinY: 0, viaduct: false };
+  private readonly portalTransitions: Array<{ s: number; flipY: boolean }> = [];
 
   // Track & route state
   private trackXs: number[] = [-7.1, 7.1];
@@ -790,14 +796,42 @@ export class TunnelSystem {
   }
 
   public isTrainOnViaduct(): boolean {
+    return this.getOutdoorFactor() > 0.5;
+  }
+
+  /**
+   * Returns exact target outdoor daylight factor (`0.0` = underground tunnel/station,
+   * `1.0` = open-air viaduct or viaduct station) driven directly by portal coordinates.
+   */
+  public getOutdoorFactor(): number {
     if (this.mode === 'station') {
-      return (
-        this.stationIndex === KAGITHANE_STATION_INDEX ||
+      return this.stationIndex === KAGITHANE_STATION_INDEX ||
         this.stationIndex === ALIBEYKOY_STATION_INDEX
-      );
+        ? 1
+        : 0;
     }
+
     const seg = getRouteSegment(this.rideSegmentIndex);
-    return this.isSegmentViaduct(seg, this.rideSCanon);
+    if (!seg) return 0;
+
+    let factor = 0;
+    if (seg.startViaductM > 0) {
+      const startOut = 1 - THREE.MathUtils.smoothstep(
+        this.rideSCanon,
+        PORTAL_SNAP_DIST - 14,
+        PORTAL_SNAP_DIST + 6,
+      );
+      if (startOut > factor) factor = startOut;
+    }
+    if (seg.endViaductM > 0) {
+      const endOut = THREE.MathUtils.smoothstep(
+        this.rideSCanon,
+        PORTAL_END_SNAP - 6,
+        PORTAL_END_SNAP + 14,
+      );
+      if (endOut > factor) factor = endOut;
+    }
+    return factor;
   }
 
   /**
@@ -855,6 +889,12 @@ export class TunnelSystem {
   public dispose(): void {
     for (const c of this.corridors) {
       this.scene.remove(c.group);
+      c.ribs.dispose();
+      c.sleepers.dispose();
+      c.whiteLights.dispose();
+      c.amberLights.dispose();
+      c.gantries.dispose();
+      c.piers.dispose();
     }
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
@@ -904,6 +944,7 @@ export class TunnelSystem {
       idxAttr,
       profile,
       vScale,
+      lastIndexState: 'none',
     };
   }
 
@@ -964,12 +1005,14 @@ export class TunnelSystem {
       this.portalDarkMat,
       this.portalHazardMat,
       this.geometries,
+      outerSign,
     );
     const portal1 = createPortalHeadwall(
       this.viaductConcreteMat,
       this.portalDarkMat,
       this.portalHazardMat,
       this.geometries,
+      -outerSign as -1 | 1, // portal1 is rotated 180° around Y so -outerSign lands on world outerSign!
     );
 
     group.add(
@@ -1188,7 +1231,17 @@ export class TunnelSystem {
     lateralOffset: number,
     modeFilter: 'all' | 'tunnel' | 'viaduct',
     stripBreaks: readonly number[],
+    hasMixedViaduct: boolean,
   ): void {
+    // Fast skip: if purely underground and this is a viaduct-only mesh, zero draw range without touching GPU buffers
+    if (modeFilter === 'viaduct' && !hasMixedViaduct) {
+      if (swept.lastIndexState !== 'none') {
+        swept.geometry.setDrawRange(0, 0);
+        swept.lastIndexState = 'none';
+      }
+      return;
+    }
+
     const pos = swept.posAttr.array as Float32Array;
     const norm = swept.normAttr.array as Float32Array;
     const uv = swept.uvAttr.array as Float32Array;
@@ -1225,12 +1278,24 @@ export class TunnelSystem {
       }
     }
 
+    swept.posAttr.needsUpdate = true;
+    swept.normAttr.needsUpdate = true;
+    swept.uvAttr.needsUpdate = true;
+
+    // Only rebuild & re-upload index buffer when topology actually changes (saves massive GPU bandwidth underground)
+    const isUniformAll = modeFilter === 'all' || (modeFilter === 'tunnel' && !hasMixedViaduct);
+    if (isUniformAll && swept.lastIndexState === 'all') {
+      return;
+    }
+
     let writeIdx = 0;
     for (let r = 0; r < SEG_COUNT; r++) {
-      const midDz = 0.5 * (this.samples[r].dz + this.samples[r + 1].dz);
-      const isViaductSeg = this.isViaductAt(midDz);
-      if (modeFilter === 'tunnel' && isViaductSeg) continue;
-      if (modeFilter === 'viaduct' && !isViaductSeg) continue;
+      if (!isUniformAll) {
+        const midDz = 0.5 * (this.samples[r].dz + this.samples[r + 1].dz);
+        const isViaductSeg = this.isViaductAt(midDz);
+        if (modeFilter === 'tunnel' && isViaductSeg) continue;
+        if (modeFilter === 'viaduct' && !isViaductSeg) continue;
+      }
 
       const row0 = r * pCount;
       const row1 = (r + 1) * pCount;
@@ -1259,11 +1324,9 @@ export class TunnelSystem {
       }
     }
 
-    swept.posAttr.needsUpdate = true;
-    swept.normAttr.needsUpdate = true;
-    swept.uvAttr.needsUpdate = true;
     swept.idxAttr.needsUpdate = true;
     swept.geometry.setDrawRange(0, writeIdx);
+    swept.lastIndexState = isUniformAll ? 'all' : 'dynamic';
   }
 
   private rebuildCorridors(): void {
@@ -1275,10 +1338,11 @@ export class TunnelSystem {
     const sMin = sSnap;
     const sMax = sSnap + SEG_COUNT * RING_STEP;
 
-    const pose = { x: 0, z: 0, yaw: 0, cosY: 1, sinY: 0, viaduct: false };
+    const pose = this.scratchPose;
+    const portalTransitions = this.portalTransitions;
+    portalTransitions.length = 0;
 
     // Determine visible portal transition coordinates (if any fall within sliding window)
-    const portalTransitions: Array<{ s: number; flipY: boolean }> = [];
     if (this.mode === 'station') {
       if (
         this.stationIndex === KAGITHANE_STATION_INDEX ||
@@ -1299,6 +1363,12 @@ export class TunnelSystem {
       }
     }
 
+    const anyViaductInWindow =
+      portalTransitions.length > 0 ||
+      this.isViaductAt(0) ||
+      this.isViaductAt(140) ||
+      this.isViaductAt(-140);
+
     for (let t = 0; t < this.corridors.length; t++) {
       const corridor = this.corridors[t];
       if (t >= this.trackXs.length) {
@@ -1311,11 +1381,6 @@ export class TunnelSystem {
 
       // During deep underground rides, hide the adjacent isolated TBM bore (invisible through solid rock)
       // while ALWAYS showing both parallel tracks on stations & open-air viaduct stretches!
-      const anyViaductInWindow =
-        portalTransitions.length > 0 ||
-        this.isViaductAt(0) ||
-        this.isViaductAt(140) ||
-        this.isViaductAt(-140);
       if (this.mode === 'ride' && !isActiveTrack && !anyViaductInWindow) {
         corridor.group.visible = false;
         continue;
@@ -1324,14 +1389,27 @@ export class TunnelSystem {
       corridor.group.visible = true;
       const lateralOffset = trackX - this.activeTrackX;
 
-      // Update swept continuous curved meshes (zero allocations)
-      this.updateSweptMesh(corridor.shell, lateralOffset, 'tunnel', [13, 15]);
-      this.updateSweptMesh(corridor.trackbed, lateralOffset, 'all', []);
-      this.updateSweptMesh(corridor.rails, lateralOffset, 'all', [3]);
-      this.updateSweptMesh(corridor.conduits, lateralOffset, 'tunnel', [2, 5, 8, 11]);
-      this.updateSweptMesh(corridor.catenary, lateralOffset, 'all', [1]);
-      this.updateSweptMesh(corridor.viaductDeck, lateralOffset, 'viaduct', [1, 3, 5, 7, 9, 11]);
-      this.updateSweptMesh(corridor.viaductRails, lateralOffset, 'viaduct', [3, 7, 11]);
+      // Update swept continuous curved meshes (zero allocations, static index fast-path underground)
+      // Shell profile has 13 horseshoe arch pts (0..12) + 4 walkway pts (13..16) -> breaks after 12 & 14
+      this.updateSweptMesh(corridor.shell, lateralOffset, 'tunnel', [12, 14], anyViaductInWindow);
+      this.updateSweptMesh(corridor.trackbed, lateralOffset, 'all', [], anyViaductInWindow);
+      this.updateSweptMesh(corridor.rails, lateralOffset, 'all', [3], anyViaductInWindow);
+      this.updateSweptMesh(corridor.conduits, lateralOffset, 'tunnel', [2, 5, 8, 11], anyViaductInWindow);
+      this.updateSweptMesh(corridor.catenary, lateralOffset, 'all', [1], anyViaductInWindow);
+      this.updateSweptMesh(
+        corridor.viaductDeck,
+        lateralOffset,
+        'viaduct',
+        [1, 3, 5, 7, 9, 11],
+        anyViaductInWindow,
+      );
+      this.updateSweptMesh(
+        corridor.viaductRails,
+        lateralOffset,
+        'viaduct',
+        [3, 7, 11],
+        anyViaductInWindow,
+      );
 
       // --- Instanced Concrete Arch Ribs (underground only, every 4m) ---
       let ribCount = 0;

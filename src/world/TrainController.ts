@@ -143,6 +143,7 @@ export class TrainController {
 
   private rideT = 0;
   private rideSegmentIndex = 10;
+  private rideFromStationIndex = 10;
   private nextStationIndex = 10;
   private preSwapped = false;
   private approachingAnnounced = false;
@@ -196,6 +197,8 @@ export class TrainController {
       this.trackX,
     );
     this.tunnel.setStationHole(0);
+    this.stationManager.setTargetOutdoorFactor(this.tunnel.getOutdoorFactor(), true);
+    this.train.setOutdoorFactor(this.stationManager.getOutdoorFactor());
 
     this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
@@ -297,6 +300,8 @@ export class TrainController {
       this.trackX,
     );
     this.tunnel.setStationHole(0);
+    this.stationManager.setTargetOutdoorFactor(this.tunnel.getOutdoorFactor(), true);
+    this.train.setOutdoorFactor(this.stationManager.getOutdoorFactor());
 
     this.train.setDirection(this.arrivalSign, this.arrivingDestination);
     this.parkTrain();
@@ -362,9 +367,15 @@ export class TrainController {
     // Sync tunnel station cutout hole to current station offset
     this.tunnel.setStationHole(this.stationManager.getStationOffsetZ());
 
+    // Single source of truth for outdoor daylight (strictly 0 inside all underground tunnels/stations)
+    const outdoorTarget = this.tunnel.getOutdoorFactor();
+    this.stationManager.setTargetOutdoorFactor(outdoorTarget);
+    const currentOutdoor = this.stationManager.getOutdoorFactor();
+    this.train.setOutdoorFactor(currentOutdoor);
+
     // Bright forward tunnel headlight pool inside underground tunnels; subdued on daylight viaducts
-    const inDarkTunnel = this.state === 'RIDING' && !this.tunnel.isTrainOnViaduct();
-    this.train.setHeadlightIntensity(inDarkTunnel ? 36 : 4);
+    const inDarkTunnel = this.state === 'RIDING' && currentOutdoor < 0.35;
+    this.train.setHeadlightIntensity(inDarkTunnel ? 32 * (1 - currentOutdoor) : 4);
 
     // Emit speed ratio changes
     const speedRatio = Math.max(0, Math.min(1, this.speedMps / VMAX));
@@ -379,7 +390,8 @@ export class TrainController {
     // Subtle cabin micro-vibration & acceleration/braking pitch impulse
     this.updateCameraMotion(deltaTime, speedRatio);
 
-    // Sync station LED ETA, train LCD route strip, and door warning indicators
+    // Sync station LED ETA, above-door DRM route LCD, overhead cove info screens, and door indicators
+    this.train.updateScreens(this.realTime);
     this.updateDisplaysAndIndicators();
   }
 
@@ -694,6 +706,7 @@ export class TrainController {
     const [minIdx, maxIdx] = getServiceBounds(serviceLine);
     const step = dir === 'MAHMUTBEY' ? 1 : -1;
     const fromIdx = this.metroState.currentStationIndex;
+    this.rideFromStationIndex = fromIdx;
     this.nextStationIndex = Math.max(minIdx, Math.min(maxIdx, fromIdx + step));
     this.rideSegmentIndex = Math.min(fromIdx, this.nextStationIndex);
     this.travelSign = getTravelSign(dir);
@@ -878,13 +891,18 @@ export class TrainController {
       active.setTrainEta(ledDir, ledEta, isDocked);
     }
 
-    // Train interior above-door LCD route strip
+    // Train interior above-door Dynamic Route Map (DRM) LCD & car-end LED displays
     const currentStation = this.metroState.getCurrentStation();
     const [minIdx, maxIdx] = getServiceBounds(serviceLine);
     const activeDestination: TrainDestination =
       this.state === 'WAITING' || this.state === 'ARRIVING'
         ? this.arrivingDestination
         : getTrainDestination(serviceLine, dir);
+    // 1 Hz blink cycle (0.5s ON / 0.5s OFF) — texture only redraws on half-second flip!
+    const blinkOn = Math.floor(this.realTime * 2) % 2 === 0;
+    const step = dir === 'MAHMUTBEY' ? 1 : -1;
+    const upcomingDockedIdx = currentStation.index + step;
+    const hasUpcomingDocked = upcomingDockedIdx >= minIdx && upcomingDockedIdx <= maxIdx;
 
     if (isDocked) {
       this.train.setRouteInfo({
@@ -893,6 +911,9 @@ export class TrainController {
         destination: activeDestination,
         mode: 'current',
         station: currentStation,
+        currentStationIndex: currentStation.index,
+        nextStationIndex: hasUpcomingDocked ? upcomingDockedIdx : null,
+        blinkOn,
         isTerminal: false,
       });
     } else if (this.state === 'RIDING') {
@@ -903,6 +924,9 @@ export class TrainController {
         destination: activeDestination,
         mode: 'next',
         station: nextSt,
+        currentStationIndex: this.rideFromStationIndex,
+        nextStationIndex: this.nextStationIndex,
+        blinkOn,
         isTerminal: nextSt.index === minIdx || nextSt.index === maxIdx,
       });
     } else {
@@ -912,6 +936,9 @@ export class TrainController {
         destination: activeDestination,
         mode: 'next',
         station: currentStation,
+        currentStationIndex: currentStation.index,
+        nextStationIndex: currentStation.index,
+        blinkOn,
         isTerminal: this.isIncomingTerminalApproach,
       });
     }

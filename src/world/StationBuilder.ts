@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { InteractionSystem } from '../core/InteractionSystem';
 import type { PlayerController, WallCollider } from '../core/PlayerController';
 import {
@@ -63,6 +64,7 @@ export interface BuiltStation {
   setDoorsOpen: (side: PaksSide | 'both', openRatio: number) => void;
   setTrainEta: (direction: MetroDirection, etaSec: number | null, docked: boolean) => void;
   setDoorIndicator: (side: PaksSide | 'both', level: number) => void;
+  setOutdoorFactor: (outdoorFactor: number) => void;
   update: (
     deltaTime: number,
     scaledDeltaTime: number,
@@ -118,6 +120,27 @@ export class StationBuilder {
     this.sharedSunlightStreaks = this.signage.createSunlightStreakTexture();
   }
 
+  public dispose(): void {
+    const disposeSet = (set: PbrTextureSet): void => {
+      set.map.dispose();
+      set.roughnessMap.dispose();
+      set.bumpMap.dispose();
+    };
+    disposeSet(this.sharedLightGranite);
+    disposeSet(this.sharedDarkGranite);
+    disposeSet(this.sharedWallCladding);
+    disposeSet(this.sharedStairTextures.tread);
+    disposeSet(this.sharedStairTextures.riser);
+    disposeSet(this.sharedEscStepTextures);
+    disposeSet(this.sharedTactile);
+    this.sharedBoardingTex.dispose();
+    this.sharedReaderTex.dispose();
+    this.sharedPerforatedMetal.dispose();
+    this.sharedViaductSky.dispose();
+    this.sharedApartmentFacade.dispose();
+    this.sharedSunlightStreaks.dispose();
+  }
+
   public buildStation(
     station: StationData,
     activeDirection: MetroDirection,
@@ -138,6 +161,12 @@ export class StationBuilder {
     };
     const turnstiles: TurnstileGateState[] = [];
     const paksWalls: PaksWallRuntime[] = [];
+
+    // Viaduct outdoor atmosphere handles faded cleanly to 0 inside underground tunnels
+    let viaductSkyDome: THREE.Mesh | null = null;
+    let viaductSkyDomeMat: THREE.MeshBasicMaterial | null = null;
+    let viaductSunNorthMat: THREE.MeshBasicMaterial | null = null;
+    let viaductSunSouthMat: THREE.MeshBasicMaterial | null = null;
 
     const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
       geometriesToDispose.push(g);
@@ -201,7 +230,7 @@ export class StationBuilder {
         color: '#DCE1E8',
         roughness: 1.0,
         metalness: 0.05,
-        envMapIntensity: 1.35,
+        envMapIntensity: 0.95,
       }),
     );
 
@@ -214,7 +243,7 @@ export class StationBuilder {
         color: '#C7CDD6',
         roughness: 1.0,
         metalness: 0.06,
-        envMapIntensity: 1.38,
+        envMapIntensity: 0.95,
       }),
     );
 
@@ -227,9 +256,12 @@ export class StationBuilder {
         color: '#FFFFFF',
         roughness: 1.0,
         metalness: 0.06,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.1,
-        envMapIntensity: 1.5,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 1.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       }),
     );
 
@@ -374,7 +406,7 @@ export class StationBuilder {
       new THREE.MeshStandardMaterial({
         color: '#FFFFFF',
         emissive: '#F6FAFF',
-        emissiveIntensity: 1.85,
+        emissiveIntensity: 1.28,
         roughness: 0.2,
         metalness: 0.0,
       }),
@@ -389,7 +421,7 @@ export class StationBuilder {
         opacity: 0.24,
         clearcoat: 1.0,
         clearcoatRoughness: 0.05,
-        envMapIntensity: 1.48,
+        envMapIntensity: 0.95,
         depthWrite: false,
       }),
     );
@@ -403,7 +435,7 @@ export class StationBuilder {
         opacity: 0.28,
         clearcoat: 0.95,
         clearcoatRoughness: 0.06,
-        envMapIntensity: 1.38,
+        envMapIntensity: 0.92,
         depthWrite: false,
       }),
     );
@@ -550,6 +582,9 @@ export class StationBuilder {
         roughness: 0.45,
         metalness: 0.05,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       }),
     );
 
@@ -707,7 +742,80 @@ export class StationBuilder {
       }),
     );
 
-    // Helper for adding static box with optional AABB WallCollider
+    // Static opaque geometry batcher: merges repeated boxes/cylinders by (material, shadow) bucket
+    interface StaticBatchBucket {
+      material: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      geometries: THREE.BufferGeometry[];
+    }
+    const staticBatchBuckets = new Map<string, StaticBatchBucket>();
+
+    const pushStaticGeometry = (
+      rawGeo: THREE.BufferGeometry,
+      material: THREE.Material,
+      castShadow = false,
+      receiveShadow = true,
+    ): void => {
+      if (material.transparent) {
+        const mesh = new THREE.Mesh(trackGeo(rawGeo), material);
+        mesh.castShadow = castShadow;
+        mesh.receiveShadow = receiveShadow;
+        root.add(mesh);
+        return;
+      }
+
+      let geo = rawGeo;
+      if (geo.index) {
+        const nonIndexed = geo.toNonIndexed();
+        geo.dispose();
+        geo = nonIndexed;
+      }
+      if (!geo.getAttribute('normal')) {
+        geo.computeVertexNormals();
+      }
+      if (!geo.getAttribute('uv')) {
+        const count = geo.getAttribute('position').count;
+        geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      }
+      for (const attrName of Object.keys(geo.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+          geo.deleteAttribute(attrName);
+        }
+      }
+
+      const key = `${material.uuid}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}`;
+      let bucket = staticBatchBuckets.get(key);
+      if (!bucket) {
+        bucket = { material, castShadow, receiveShadow, geometries: [] };
+        staticBatchBuckets.set(key, bucket);
+      }
+      bucket.geometries.push(geo);
+    };
+
+    const flushStaticBatches = (): void => {
+      for (const bucket of staticBatchBuckets.values()) {
+        if (bucket.geometries.length === 0) continue;
+        const merged =
+          bucket.geometries.length === 1
+            ? bucket.geometries[0]
+            : mergeGeometries(bucket.geometries, false);
+        if (bucket.geometries.length > 1) {
+          for (const g of bucket.geometries) g.dispose();
+        }
+        if (merged) {
+          trackGeo(merged);
+          const mesh = new THREE.Mesh(merged, bucket.material);
+          mesh.castShadow = bucket.castShadow;
+          mesh.receiveShadow = bucket.receiveShadow;
+          root.add(mesh);
+        }
+        bucket.geometries.length = 0;
+      }
+      staticBatchBuckets.clear();
+    };
+
+    // Helper for adding static box with optional AABB WallCollider (batched for opaque materials)
     const addBox = (
       cx: number,
       cy: number,
@@ -719,12 +827,18 @@ export class StationBuilder {
       withCollider = false,
       castShadow = false,
       receiveShadow = true,
-    ): THREE.Mesh => {
-      const mesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sx, sy, sz)), material);
-      mesh.position.set(cx, cy, cz);
-      mesh.castShadow = castShadow;
-      mesh.receiveShadow = receiveShadow;
-      root.add(mesh);
+    ): void => {
+      if (material.transparent) {
+        const mesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sx, sy, sz)), material);
+        mesh.position.set(cx, cy, cz);
+        mesh.castShadow = castShadow;
+        mesh.receiveShadow = receiveShadow;
+        root.add(mesh);
+      } else {
+        const geo = new THREE.BoxGeometry(sx, sy, sz);
+        geo.translate(cx, cy, cz);
+        pushStaticGeometry(geo, material, castShadow, receiveShadow);
+      }
       if (withCollider) {
         player.addWallCollider({
           minX: cx - sx / 2,
@@ -735,10 +849,9 @@ export class StationBuilder {
           maxZ: cz + sz / 2,
         });
       }
-      return mesh;
     };
 
-    // Helper for double-sided hanging sign with suspension rods
+    // Helper for double-sided hanging sign with suspension rods (single 6-material box = zero Z-fighting)
     const addHangingSign = (
       x: number,
       y: number,
@@ -750,38 +863,25 @@ export class StationBuilder {
       backMat: THREE.Material,
       rotY = 0,
     ): void => {
-      const group = new THREE.Group();
-      group.position.set(x, y, z);
-      group.rotation.y = rotY;
-
-      const body = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(width + 0.04, height + 0.04, 0.05)),
-        aluminumMat,
+      const signMesh = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(width + 0.02, height + 0.02, 0.054)),
+        [aluminumMat, aluminumMat, aluminumMat, aluminumMat, frontMat, backMat],
       );
-      group.add(body);
-
-      const faceGeo = trackGeo(new THREE.PlaneGeometry(width, height));
-      const front = new THREE.Mesh(faceGeo, frontMat);
-      front.position.z = 0.027;
-      group.add(front);
-
-      const back = new THREE.Mesh(faceGeo, backMat);
-      back.position.z = -0.027;
-      back.rotation.y = Math.PI;
-      group.add(back);
+      signMesh.position.set(x, y, z);
+      signMesh.rotation.y = rotY;
+      root.add(signMesh);
 
       const rodLen = Math.max(0.12, ceilingY - (y + height / 2));
-      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.014, rodLen, 8));
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
       for (const rx of [-width * 0.36, width * 0.36]) {
-        const rod = new THREE.Mesh(rodGeo, stainlessMat);
-        rod.position.set(rx, height / 2 + rodLen / 2, 0);
-        group.add(rod);
+        const rodGeo = new THREE.CylinderGeometry(0.014, 0.014, rodLen, 8);
+        rodGeo.translate(x + rx * cosR, y + height / 2 + rodLen / 2, z - rx * sinR);
+        pushStaticGeometry(rodGeo, stainlessMat, false, false);
       }
-
-      root.add(group);
     };
 
-    // Helper for double-sided glowing emerald-green "Çıkış" exit lightbox (matches refs/m7kazimkarabekir.jpg)
+    // Helper for double-sided glowing emerald-green "Çıkış" exit lightbox (single 6-material box = zero Z-fighting)
     const addGreenExitSign = (
       x: number,
       y: number,
@@ -791,35 +891,22 @@ export class StationBuilder {
     ): void => {
       const width = 0.72;
       const height = 0.27;
-      const group = new THREE.Group();
-      group.position.set(x, y, z);
-      group.rotation.y = rotY;
-
-      const housing = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(width + 0.04, height + 0.04, 0.065)),
-        darkSteelMat,
+      const signMesh = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(width + 0.02, height + 0.02, 0.068)),
+        [darkSteelMat, darkSteelMat, darkSteelMat, darkSteelMat, greenExitSignMat, greenExitSignMat],
       );
-      group.add(housing);
-
-      const faceGeo = trackGeo(new THREE.PlaneGeometry(width, height));
-      const front = new THREE.Mesh(faceGeo, greenExitSignMat);
-      front.position.z = 0.035;
-      group.add(front);
-
-      const back = new THREE.Mesh(faceGeo, greenExitSignMat);
-      back.position.z = -0.035;
-      back.rotation.y = Math.PI;
-      group.add(back);
+      signMesh.position.set(x, y, z);
+      signMesh.rotation.y = rotY;
+      root.add(signMesh);
 
       const rodLen = Math.max(0.1, ceilingY - (y + height / 2));
-      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.01, rodLen, 6));
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
       for (const rx of [-width * 0.32, width * 0.32]) {
-        const rod = new THREE.Mesh(rodGeo, stainlessMat);
-        rod.position.set(rx, height / 2 + rodLen / 2, 0);
-        group.add(rod);
+        const rodGeo = new THREE.CylinderGeometry(0.01, 0.01, rodLen, 6);
+        rodGeo.translate(x + rx * cosR, y + height / 2 + rodLen / 2, z - rx * sinR);
+        pushStaticGeometry(rodGeo, stainlessMat, false, false);
       }
-
-      root.add(group);
     };
 
     const dummy = new THREE.Object3D();
@@ -848,33 +935,23 @@ export class StationBuilder {
         }),
       );
 
-      const group = new THREE.Group();
-      group.position.set(x, y, z);
+      // Dark metallic outer bezel housing (depth 0.106 -> ±0.053) batched into static darkSteelMat
+      addBox(x, y, z, 1.78, 0.52, 0.106, darkSteelMat, false, false, false);
 
-      // Dark metallic bezel housing
-      const housing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.78, 0.52, 0.14)), darkSteelMat);
-      group.add(housing);
-
-      // Double-sided glowing LED faces (visible walking both directions along platform/concourse)
-      const faceGeo = trackGeo(new THREE.PlaneGeometry(1.68, 0.44));
-      const front = new THREE.Mesh(faceGeo, ledScreenMat);
-      front.position.z = 0.073;
-      group.add(front);
-
-      const back = new THREE.Mesh(faceGeo, ledScreenMat);
-      back.position.z = -0.073;
-      back.rotation.y = Math.PI;
-      group.add(back);
+      // Double-sided glowing LED core protruding +0.018m past housing on both faces (±0.071 -> zero Z-fighting)
+      const screenCore = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(1.68, 0.44, 0.142)),
+        [darkSteelMat, darkSteelMat, darkSteelMat, darkSteelMat, ledScreenMat, ledScreenMat],
+      );
+      screenCore.position.set(x, y, z);
+      root.add(screenCore);
 
       const rodLen = Math.max(0.22, ceilingY - (y + 0.26));
-      const rodGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, rodLen, 8));
       for (const rx of [-0.62, 0.62]) {
-        const rod = new THREE.Mesh(rodGeo, stainlessMat);
-        rod.position.set(rx, 0.26 + rodLen / 2, 0);
-        group.add(rod);
+        const rodGeo = new THREE.CylinderGeometry(0.018, 0.018, rodLen, 8);
+        rodGeo.translate(x + rx, y + 0.26 + rodLen / 2, z);
+        pushStaticGeometry(rodGeo, stainlessMat, false, false);
       }
-
-      root.add(group);
     };
 
     // Shared builder for 5 modern stainless-steel interactive turnstiles at Z = TURNSTILE_Z
@@ -1074,16 +1151,16 @@ export class StationBuilder {
       addBox(concourseMinX - 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
       addBox(concourseMaxX + 0.15, concourseMidY, -9.25, 0.3, concourseH, 30.0, wallPanelMat, true);
 
-      // Concourse dark skirting base & upper ceiling contact-shadow trim
+      // Concourse dark skirting base & upper ceiling contact-shadow trim (E/W trimmed 0.08m to butt N/S cleanly)
       addBox(0, CONCOURSE_Y + 0.06, concourseMinZ + 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
       addBox(0, CONCOURSE_Y + 0.06, concourseMaxZ - 0.02, 15.0, 0.12, 0.04, skirtingTrimMat);
-      addBox(concourseMinX + 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
-      addBox(concourseMaxX - 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.5, skirtingTrimMat);
+      addBox(concourseMinX + 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.42, skirtingTrimMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_Y + 0.06, -9.25, 0.04, 0.12, 29.42, skirtingTrimMat);
 
       addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMinZ + 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
       addBox(0, CONCOURSE_CEILING_Y - 0.05, concourseMaxZ - 0.02, 15.0, 0.1, 0.04, ceilingShadowTrimMat);
-      addBox(concourseMinX + 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
-      addBox(concourseMaxX - 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.5, ceilingShadowTrimMat);
+      addBox(concourseMinX + 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.42, ceilingShadowTrimMat);
+      addBox(concourseMaxX - 0.02, CONCOURSE_CEILING_Y - 0.05, -9.25, 0.04, 0.1, 29.42, ceilingShadowTrimMat);
 
       // Concourse wall M7 pink datum stripes + distinct per-station architectural accent band
       addBox(concourseMinX + 0.02, CONCOURSE_Y + 2.28, -9.25, 0.04, 0.14, 29.4, pinkAccentMat);
@@ -1099,12 +1176,12 @@ export class StationBuilder {
       addHangingSign(0, CONCOURSE_Y + 2.74, -22.0, 2.6, 0.78, CONCOURSE_CEILING_Y - 0.3, exitDirHangingMat, exitDirHangingMat, 0);
       addGreenExitSign(0, CONCOURSE_Y + 2.94, -23.25, CONCOURSE_CEILING_Y - 0.3, 0);
 
-      // Concourse wall-mounted Çıkış 1 / Çıkış 2 directory plaque beside entrance
+      // Concourse wall-mounted Çıkış 1 / Çıkış 2 directory plaque beside entrance (clears wall & accent band cleanly)
       const concourseExitPlaque = new THREE.Mesh(
         trackGeo(new THREE.PlaneGeometry(1.45, 0.96)),
         exitDirWallMat,
       );
-      concourseExitPlaque.position.set(concourseMinX + 0.04, CONCOURSE_Y + 1.55, -18.0);
+      concourseExitPlaque.position.set(concourseMinX + 0.06, CONCOURSE_Y + 1.4, -18.0);
       concourseExitPlaque.rotation.y = Math.PI / 2;
       root.add(concourseExitPlaque);
 
@@ -1231,19 +1308,22 @@ export class StationBuilder {
         root.add(concourseRedPanels);
       }
 
-      // Concourse ribbed yellow tactile guidance path from spawn through center turnstile to stairs
-      addBox(0, CONCOURSE_Y + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
-      addBox(0, CONCOURSE_Y + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
+      // Concourse ribbed yellow tactile guidance path (18mm proud of granite; non-overlapping T-junction)
+      addBox(0, CONCOURSE_Y + 0.009, -18.8, 0.48, 0.018, 6.2, tactileShortZMat);
       if (Math.abs(shaftMidX) > 0.05) {
+        // Stop longitudinal run cleanly at cross-strip north edge (-8.79) so T-junction has zero coplanar overlap
+        addBox(0, CONCOURSE_Y + 0.009, -11.645, 0.48, 0.018, 5.71, tactileShortZMat);
         addBox(
           shaftMidX / 2,
-          CONCOURSE_Y + 0.006,
+          CONCOURSE_Y + 0.009,
           -8.55,
           Math.abs(shaftMidX) + 0.48,
-          0.012,
+          0.018,
           0.48,
           tactileCrossMat,
         );
+      } else {
+        addBox(0, CONCOURSE_Y + 0.009, -11.4, 0.48, 0.018, 6.2, tactileShortZMat);
       }
 
       // Concourse hanging signs: M7 Station Name, Peronlar, Çıkış 1/2 & Transfer boards (official Metrobüs logo at Mecidiyeköy)
@@ -1392,7 +1472,7 @@ export class StationBuilder {
       dummy.updateMatrix();
       stairSteps.setMatrixAt(s, dummy.matrix);
 
-      dummy.position.set(stairLaneCenterX, topY + 0.002, frontZ - 0.012);
+      dummy.position.set(stairLaneCenterX, topY + 0.008, frontZ - 0.012);
       dummy.updateMatrix();
       stairNosings.setMatrixAt(s, dummy.matrix);
 
@@ -1400,7 +1480,7 @@ export class StationBuilder {
       dummy.updateMatrix();
       escSteps.setMatrixAt(s, dummy.matrix);
 
-      dummy.position.set(escLaneCenterX, topY + 0.003, frontZ - 0.01);
+      dummy.position.set(escLaneCenterX, topY + 0.008, frontZ - 0.01);
       dummy.updateMatrix();
       escYellowEdges.setMatrixAt(s, dummy.matrix);
     }
@@ -1564,16 +1644,18 @@ export class StationBuilder {
       }
     }
 
-    // Textured ribbed yellow tactile comb plates at top and bottom of stationary escalator
-    addBox(escLaneCenterX, CONCOURSE_Y + 0.008, STAIR_TOP_Z - 0.24, laneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
-    addBox(escLaneCenterX, 0.008, STAIR_BOTTOM_Z + 0.24, laneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+    // Textured ribbed yellow tactile comb plates at top and bottom of stationary escalator (32mm proud, clears granite)
+    addBox(escLaneCenterX, CONCOURSE_Y + 0.009, STAIR_TOP_Z - 0.24, laneHalfW - 0.1, 0.018, 0.44, tactileCrossMat);
+    addBox(escLaneCenterX, 0.016, STAIR_BOTTOM_Z + 0.24, laneHalfW - 0.1, 0.032, 0.44, tactileCrossMat);
 
     // =========================================================================
     // 2B. ARCHITECTURAL COMPOSITE STAIRWELL ENCLOSURE & SOFFIT BULKHEAD
     //     Eliminates any black void between platform (y=0) & concourse (y=5.0)
     // =========================================================================
-    // Back wall under upper stair landing (seals flush into concourse slab bottom at y=4.65; collider clears concourse floor)
-    addBox(shaftMidX, 2.35, STAIR_TOP_Z - 0.15, shaftW + 0.36, 4.7, 0.3, bulkheadCladdingMat, false);
+    const concourseSlabBotY = CONCOURSE_Y - slabThickness; // 4.65m (cleanly below concourse floor slab)
+
+    // Back wall under upper stair landing (capped cleanly at y=4.65 underside of concourse slab)
+    addBox(shaftMidX, concourseSlabBotY / 2, STAIR_TOP_Z - 0.15, shaftW + 0.36, concourseSlabBotY, 0.3, bulkheadCladdingMat, false);
     addBox(shaftMidX, 0.06, STAIR_TOP_Z - 0.32, shaftW + 0.38, 0.12, 0.04, skirtingTrimMat);
     player.addWallCollider({
       minX: shaftMinX - 0.2,
@@ -1584,17 +1666,17 @@ export class StationBuilder {
       maxZ: STAIR_TOP_Z,
     });
 
-    // Left & right full-height gray composite stairwell cheek walls (y = 0.0 .. 5.00 flush with concourse floor!)
+    // Left & right gray composite stairwell cheek walls capped at y=4.65 (zero coplanar Z-fighting with concourse floor!)
     const cheekLen = stairRun + 0.3;
     const cheekCenterZ = stairMidZ;
-    addBox(shaftMinX - 0.12, CONCOURSE_Y / 2, cheekCenterZ, 0.24, CONCOURSE_Y, cheekLen, bulkheadCladdingMat, false);
-    addBox(shaftMaxX + 0.12, CONCOURSE_Y / 2, cheekCenterZ, 0.24, CONCOURSE_Y, cheekLen, bulkheadCladdingMat, false);
+    addBox(shaftMinX - 0.12, concourseSlabBotY / 2, cheekCenterZ, 0.24, concourseSlabBotY, cheekLen, bulkheadCladdingMat, false);
+    addBox(shaftMaxX + 0.12, concourseSlabBotY / 2, cheekCenterZ, 0.24, concourseSlabBotY, cheekLen, bulkheadCladdingMat, false);
 
-    // Dark base skirting on platform outer faces + upper edge shadow reveal along concourse cutout
-    addBox(shaftMinX - 0.25, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
-    addBox(shaftMaxX + 0.25, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
-    addBox(shaftMinX + 0.01, CONCOURSE_Y - 0.05, cheekCenterZ, 0.03, 0.1, cheekLen, skirtingTrimMat);
-    addBox(shaftMaxX - 0.01, CONCOURSE_Y - 0.05, cheekCenterZ, 0.03, 0.1, cheekLen, skirtingTrimMat);
+    // Dark base skirting on platform outer faces + recessed upper shadow reveal inside slab cutout edge (below y=4.98)
+    addBox(shaftMinX - 0.255, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
+    addBox(shaftMaxX + 0.255, 0.06, cheekCenterZ, 0.03, 0.12, cheekLen + 0.04, skirtingTrimMat);
+    addBox(shaftMinX + 0.018, CONCOURSE_Y - 0.075, cheekCenterZ, 0.03, 0.11, cheekLen, skirtingTrimMat);
+    addBox(shaftMaxX - 0.018, CONCOURSE_Y - 0.075, cheekCenterZ, 0.03, 0.11, cheekLen, skirtingTrimMat);
 
     // Recessed linear white architectural wall-wash LED strips inside stairwell cheek walls for bright shaft illumination
     addBox(shaftMinX + 0.02, 4.46, stairMidZ + 0.4, 0.04, 0.05, stairRun - 1.2, ledEmissiveMat);
@@ -1644,13 +1726,14 @@ export class StationBuilder {
       maxZ: STAIR_BOTTOM_Z - 0.15,
     });
 
-    // Overhead architectural gray composite soffit bulkhead above lower stair/escalator entrance (matches refs/m7kazimkarabekir.jpg)
-    const bulkheadStartZ = 1.65;
+    // Overhead architectural gray composite soffit bulkhead above lower stair/escalator entrance
+    // Starts cleanly at cheek wall south face (z = 2.15) and caps cleanly at y = 4.65 (zero cheek/slab overlap!)
+    const bulkheadStartZ = STAIR_BOTTOM_Z + 0.15; // 2.15m
     const bulkheadEndZ = CUTOUT_END_Z + 0.14; // 4.34m
     const bulkheadDepth = bulkheadEndZ - bulkheadStartZ;
     const bulkheadCenterZ = (bulkheadStartZ + bulkheadEndZ) / 2;
     const bulkheadBottomY = 3.48;
-    const bulkheadHeight = CONCOURSE_Y - bulkheadBottomY; // 1.52m (flush up to y=5.00 concourse edge)
+    const bulkheadHeight = concourseSlabBotY - bulkheadBottomY; // 1.17m (flush against concourse slab underside)
     const bulkheadWidth = shaftW + 0.48;
 
     addBox(
@@ -1662,15 +1745,15 @@ export class StationBuilder {
       bulkheadDepth,
       bulkheadCladdingMat,
     );
-    // Crisp dark architectural shadow-reveal trim framing bottom edge of bulkhead soffit
-    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadEndZ + 0.01, bulkheadWidth + 0.02, 0.05, 0.03, skirtingTrimMat);
-    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadStartZ - 0.01, bulkheadWidth + 0.02, 0.05, 0.03, skirtingTrimMat);
-    addBox(shaftMidX - bulkheadWidth / 2 - 0.01, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth + 0.02, skirtingTrimMat);
-    addBox(shaftMidX + bulkheadWidth / 2 + 0.01, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth + 0.02, skirtingTrimMat);
+    // Crisp dark architectural shadow-reveal trim framing bottom edge of bulkhead soffit (non-overlapping corners)
+    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadEndZ + 0.015, bulkheadWidth + 0.06, 0.05, 0.03, skirtingTrimMat);
+    addBox(shaftMidX, bulkheadBottomY + 0.025, bulkheadStartZ - 0.015, bulkheadWidth + 0.06, 0.05, 0.03, skirtingTrimMat);
+    addBox(shaftMidX - bulkheadWidth / 2 - 0.015, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth, skirtingTrimMat);
+    addBox(shaftMidX + bulkheadWidth / 2 + 0.015, bulkheadBottomY + 0.025, bulkheadCenterZ, 0.03, 0.05, bulkheadDepth, skirtingTrimMat);
 
     // Bright recessed square LED downlights embedded in the underside soffit above stair & escalator entry
-    addBox(stairLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
-    addBox(escLaneCenterX, bulkheadBottomY - 0.015, bulkheadCenterZ, 0.82, 0.03, 0.82, ledEmissiveMat);
+    addBox(stairLaneCenterX, bulkheadBottomY - 0.018, bulkheadCenterZ, 0.82, 0.032, 0.82, ledEmissiveMat);
+    addBox(escLaneCenterX, bulkheadBottomY - 0.018, bulkheadCenterZ, 0.82, 0.032, 0.82, ledEmissiveMat);
 
       // Glowing green "Çıkış" exit sign + M7 pink-bordered exit directory hanging beneath bulkhead
       addGreenExitSign(shaftMidX, 3.24, bulkheadEndZ + 0.18, bulkheadBottomY + 0.25, 0);
@@ -1767,7 +1850,7 @@ export class StationBuilder {
         trackGeo(new THREE.PlaneGeometry(9.2, 1.16)),
         portalBannerMat,
       );
-      portalPanel.position.set(0, vConcourseY + 2.98, concourseMinZ + 0.04);
+      portalPanel.position.set(0, vConcourseY + 2.98, concourseMinZ + 0.07);
       root.add(portalPanel);
 
       // Wall-mounted Çıkış 1 / Çıkış 2 directory plaque on west concourse wall
@@ -1779,16 +1862,18 @@ export class StationBuilder {
       vExitPlaque.rotation.y = Math.PI / 2;
       root.add(vExitPlaque);
 
-      // South colorful mosaic feature wall (yellow/orange/gray/charcoal panels from refs/orig.jpg) flanking escalator bay
+      // South colorful mosaic feature wall (yellow/orange/gray/charcoal panels from refs/orig.jpg) cleanly below lintel
       const flankW = shaftMinX - concourseMinX; // 5.5m
-      addBox(concourseMinX + flankW / 2, vMidY, vConcourseEndZ + 0.15, flankW, vConcourseH, 0.3, concourseMosaicMat, true);
-      addBox(shaftMaxX + flankW / 2, vMidY, vConcourseEndZ + 0.15, flankW, vConcourseH, 0.3, concourseMosaicMat, true);
-      // Viaduct concrete portal lintel framing top of stair bay
+      const mosaicH = vConcourseH - 0.24;
+      const mosaicMidY = vConcourseY + mosaicH / 2;
+      addBox(concourseMinX + flankW / 2, mosaicMidY, vConcourseEndZ + 0.15, flankW, mosaicH, 0.3, concourseMosaicMat, true);
+      addBox(shaftMaxX + flankW / 2, mosaicMidY, vConcourseEndZ + 0.15, flankW, mosaicH, 0.3, concourseMosaicMat, true);
+      // Viaduct concrete portal lintel framing top of stair bay (cleanly above mosaic flank walls)
       addBox(0, vCeilY - 0.12, vConcourseEndZ + 0.15, 15.2, 0.24, 0.34, viaductConcreteMat);
 
-      // Tactile yellow path from spawn straight through center turnstile to foot of ascending stairs
-      addBox(0, vConcourseY + 0.006, -18.8, 0.48, 0.012, 6.2, tactileShortZMat);
-      addBox(0, vConcourseY + 0.006, -11.4, 0.48, 0.012, 6.2, tactileShortZMat);
+      // Tactile yellow path from spawn straight through center turnstile to foot of ascending stairs (18mm proud)
+      addBox(0, vConcourseY + 0.009, -18.8, 0.48, 0.018, 6.2, tactileShortZMat);
+      addBox(0, vConcourseY + 0.009, -11.4, 0.48, 0.018, 6.2, tactileShortZMat);
 
       // Overhead live LED departure display & wayfinding signs right above turnstiles (matches refs/orig.jpg!)
       addLiveLedScreen(0, vConcourseY + 2.74, -14.8, vCeilY, 'MAHMUTBEY', 'Mahmutbey');
@@ -1875,7 +1960,7 @@ export class StationBuilder {
         dummy.updateMatrix();
         vStairSteps.setMatrixAt(s, dummy.matrix);
 
-        dummy.position.set(vStairLaneX, topY + 0.002, backZ + 0.012);
+        dummy.position.set(vStairLaneX, topY + 0.008, backZ + 0.012);
         dummy.updateMatrix();
         vStairNosings.setMatrixAt(s, dummy.matrix);
 
@@ -1883,7 +1968,7 @@ export class StationBuilder {
         dummy.updateMatrix();
         vEscSteps.setMatrixAt(s, dummy.matrix);
 
-        dummy.position.set(vEscLaneX, topY + 0.003, backZ + 0.01);
+        dummy.position.set(vEscLaneX, topY + 0.008, backZ + 0.01);
         dummy.updateMatrix();
         vEscYellowEdges.setMatrixAt(s, dummy.matrix);
       }
@@ -1893,7 +1978,7 @@ export class StationBuilder {
       vEscYellowEdges.instanceMatrix.needsUpdate = true;
       root.add(vStairSteps, vStairNosings, vEscSteps, vEscYellowEdges);
 
-      // Solid inclined underside soffit slab & cheek walls enclosing shaft cleanly beneath elevated platform
+      // Solid inclined underside soffit slab & cheek walls capped between y=-4.98 and y=-0.30 (zero floor Z-fighting!)
       const vUnderSlab = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(shaftW + 0.36, 0.45, vSlopeLen + 0.2)),
         viaductConcreteMat,
@@ -1902,8 +1987,10 @@ export class StationBuilder {
       vUnderSlab.rotation.x = -vSlopeAngle;
       root.add(vUnderSlab);
 
-      addBox(shaftMinX - 0.12, vConcourseY / 2, vStairMidZ, 0.24, vRiseTotal, vStairRun + 0.6, bulkheadCladdingMat);
-      addBox(shaftMaxX + 0.12, vConcourseY / 2, vStairMidZ, 0.24, vRiseTotal, vStairRun + 0.6, bulkheadCladdingMat);
+      const vCheekH = vRiseTotal - 0.32; // y in [-4.98 .. -0.30], cleanly below platform slab and above concourse floor
+      const vCheekMidY = -2.64;
+      addBox(shaftMinX - 0.12, vCheekMidY, vStairMidZ, 0.24, vCheekH, vStairRun + 0.6, bulkheadCladdingMat);
+      addBox(shaftMaxX + 0.12, vCheekMidY, vStairMidZ, 0.24, vCheekH, vStairRun + 0.6, bulkheadCladdingMat);
 
       // Ascending staircase stainless handrails & stanchions
       const vStairRailXs = [shaftMinX + 0.09, shaftMidX - 0.15];
@@ -2009,9 +2096,9 @@ export class StationBuilder {
         }
       }
 
-      // Tactile yellow comb plates at bottom & top of ascending escalator
-      addBox(vEscLaneX, vConcourseY + 0.008, vStairStartZ - 0.24, vLaneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
-      addBox(vEscLaneX, 0.008, vStairEndZ + 0.24, vLaneHalfW - 0.1, 0.016, 0.44, tactileCrossMat);
+      // Tactile yellow comb plates at bottom & top of ascending escalator (clears granite apron cleanly)
+      addBox(vEscLaneX, vConcourseY + 0.009, vStairStartZ - 0.24, vLaneHalfW - 0.1, 0.018, 0.44, tactileCrossMat);
+      addBox(vEscLaneX, 0.016, vStairEndZ + 0.24, vLaneHalfW - 0.1, 0.032, 0.44, tactileCrossMat);
 
       // Stairwell cheek & center-divider colliders (covering concourse -5.0 through platform guardrail +1.35)
       player.addWallCollider({
@@ -2064,7 +2151,7 @@ export class StationBuilder {
               opacity: 0.16,
               clearcoat: 1.0,
               clearcoatRoughness: 0.04,
-              envMapIntensity: 1.55,
+              envMapIntensity: 0.85,
               depthWrite: false,
             }),
           )
@@ -2076,26 +2163,24 @@ export class StationBuilder {
               color: '#9BA2AC',
               roughness: 0.84,
               metalness: 0.05,
-              envMapIntensity: 0.85,
+              envMapIntensity: 0.72,
             }),
           )
         : concreteDarkMat;
 
-      // Continuous upper brushed-aluminum PAKS fascia (y: 2.18..3.35)
+      // Continuous upper brushed-aluminum PAKS fascia (y: 2.17..3.35) + top reveal trim seated cleanly on top
       addBox(wallX, 2.76, 0, 0.18, 1.18, PLATFORM_LENGTH, aluminumMat);
-      // Dark floor contact-shadow kickplate trim & upper fascia reveal trim along full PAKS edge
-      addBox(wallX + inwardSign * 0.085, 0.028, 0, 0.03, 0.056, PLATFORM_LENGTH, skirtingTrimMat);
-      addBox(wallX + inwardSign * 0.09, 3.36, 0, 0.05, 0.05, PLATFORM_LENGTH, ceilingShadowTrimMat);
+      addBox(wallX + inwardSign * 0.09, 3.375, 0, 0.05, 0.05, PLATFORM_LENGTH, ceilingShadowTrimMat);
 
       if (isViaduct) {
-        // Horizontal louver ventilation band along top of viaduct PAKS fascia (refs/Alibeyköy_Metro_İstasyonu_M7_2024.jpg)
-        addBox(wallX + inwardSign * 0.095, 3.2, 0, 0.04, 0.24, PLATFORM_LENGTH, darkSteelMat);
+        // Horizontal louver ventilation band along top of viaduct PAKS fascia (y in [3.08..3.32], clear of fascia & route boards)
+        addBox(wallX + inwardSign * 0.11, 3.2, 0, 0.03, 0.24, PLATFORM_LENGTH, darkSteelMat);
         for (const ly of [3.13, 3.2, 3.27]) {
-          addBox(wallX + inwardSign * 0.118, ly, 0, 0.015, 0.02, PLATFORM_LENGTH, aluminumMat);
+          addBox(wallX + inwardSign * 0.133, ly, 0, 0.016, 0.02, PLATFORM_LENGTH, aluminumMat);
         }
       } else {
-        // Continuous linear white LED cove strip along top of underground PAKS
-        addBox(wallX + inwardSign * 0.11, 3.28, 0, 0.05, 0.06, PLATFORM_LENGTH, ledEmissiveMat);
+        // Continuous linear white LED cove strip along top of underground PAKS (y in [3.25..3.31])
+        addBox(wallX + inwardSign * 0.115, 3.28, 0, 0.05, 0.06, PLATFORM_LENGTH, ledEmissiveMat);
       }
 
       // Fixed segments between doors & end caps
@@ -2112,7 +2197,7 @@ export class StationBuilder {
         fixedSegments.push([prevZ, PLATFORM_HALF_LEN]);
       }
 
-      // Instanced fixed glass panels + bottom aluminum kickplates + vertical mullions
+      // Instanced fixed glass panels + bottom aluminum kickplates + fixed-only floor skirting + mullions (capped below fascia)
       const fixedGlassMesh = new THREE.InstancedMesh(
         trackGeo(new THREE.BoxGeometry(0.04, DOOR_HEIGHT - 0.16, 1)),
         paksWallGlassMat,
@@ -2123,8 +2208,13 @@ export class StationBuilder {
         aluminumMat,
         fixedSegments.length,
       );
+      const skirtingMesh = new THREE.InstancedMesh(
+        trackGeo(new THREE.BoxGeometry(0.032, 0.056, 1)),
+        skirtingTrimMat,
+        fixedSegments.length,
+      );
       const mullionMesh = new THREE.InstancedMesh(
-        trackGeo(new THREE.BoxGeometry(0.14, PAKS_TOTAL_HEIGHT, 0.1)),
+        trackGeo(new THREE.BoxGeometry(0.14, DOOR_HEIGHT, 0.1)),
         isViaduct ? darkSteelMat : aluminumMat,
         doorCentersZ.length * 2 + 2,
       );
@@ -2145,6 +2235,11 @@ export class StationBuilder {
         dummy.updateMatrix();
         kickPlateMesh.setMatrixAt(s, dummy.matrix);
 
+        dummy.position.set(wallX + inwardSign * 0.086, 0.028, midZ);
+        dummy.scale.set(1, 1, segLen);
+        dummy.updateMatrix();
+        skirtingMesh.setMatrixAt(s, dummy.matrix);
+
         // Fixed segment wall collider (always active)
         player.addWallCollider({
           minX: wallX - 0.14,
@@ -2157,12 +2252,13 @@ export class StationBuilder {
       }
       fixedGlassMesh.instanceMatrix.needsUpdate = true;
       kickPlateMesh.instanceMatrix.needsUpdate = true;
-      root.add(fixedGlassMesh, kickPlateMesh);
+      skirtingMesh.instanceMatrix.needsUpdate = true;
+      root.add(fixedGlassMesh, kickPlateMesh, skirtingMesh);
 
       let mIdx = 0;
       for (const dz of doorCentersZ) {
         for (const edge of [-DOOR_OPENING_WIDTH / 2, DOOR_OPENING_WIDTH / 2]) {
-          dummy.position.set(wallX, PAKS_TOTAL_HEIGHT / 2, dz + edge);
+          dummy.position.set(wallX, DOOR_HEIGHT / 2, dz + edge);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -2170,7 +2266,7 @@ export class StationBuilder {
         }
       }
       for (const endZ of [-PLATFORM_HALF_LEN, PLATFORM_HALF_LEN]) {
-        dummy.position.set(wallX, PAKS_TOTAL_HEIGHT / 2, endZ);
+        dummy.position.set(wallX, DOOR_HEIGHT / 2, endZ);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         mullionMesh.setMatrixAt(mIdx++, dummy.matrix);
@@ -2218,7 +2314,7 @@ export class StationBuilder {
         doorCentersZ.length,
       );
       for (let ind = 0; ind < doorCentersZ.length; ind++) {
-        dummy.position.set(wallX + inwardSign * 0.1, 2.25, doorCentersZ[ind]);
+        dummy.position.set(wallX + inwardSign * 0.108, 2.245, doorCentersZ[ind]);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -2245,6 +2341,7 @@ export class StationBuilder {
       paksWalls.push(paksRuntime);
 
       // PSD Above-Door Route Diagrams (8 high-DPI boards per PAKS wall sharing 1 CanvasTexture)
+      // Sized & offset (+0.022m proud of fascia) to clear both door warning bars and viaduct louvers/LED strips
       const routeDiagram = this.signage.createRouteDiagramTexture(
         station.index,
         routeDir,
@@ -2260,11 +2357,11 @@ export class StationBuilder {
           metalness: 0.05,
         }),
       );
-      const routePlaneGeo = trackGeo(new THREE.PlaneGeometry(2.15, 0.9));
+      const routePlaneGeo = trackGeo(new THREE.PlaneGeometry(2.15, isViaduct ? 0.72 : 0.86));
       const routeBoards = new THREE.InstancedMesh(routePlaneGeo, routeMat, 8);
       for (let r = 0; r < 8; r++) {
         const dz = doorCentersZ[r * 2];
-        dummy.position.set(wallX + inwardSign * 0.1, isViaduct ? 2.68 : 2.74, dz);
+        dummy.position.set(wallX + inwardSign * 0.112, isViaduct ? 2.68 : 2.76, dz);
         dummy.rotation.set(0, inwardSign > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -2273,11 +2370,11 @@ export class StationBuilder {
       routeBoards.instanceMatrix.needsUpdate = true;
       root.add(routeBoards);
 
-      // Floor boarding-queue arrows in front of all 16 PAKS doors
+      // Floor boarding-queue arrows in front of all 16 PAKS doors (16mm proud + polygonOffset = zero Z-fighting)
       const decalGeo = trackGeo(new THREE.PlaneGeometry(2.1, 1.05));
       const decals = new THREE.InstancedMesh(decalGeo, boardingDecalMat, doorCentersZ.length);
       for (let d = 0; d < doorCentersZ.length; d++) {
-        dummy.position.set(wallX + inwardSign * 0.65, 0.008, doorCentersZ[d]);
+        dummy.position.set(wallX + inwardSign * 0.65, 0.016, doorCentersZ[d]);
         dummy.rotation.set(-Math.PI / 2, 0, inwardSign > 0 ? Math.PI / 2 : -Math.PI / 2);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -2341,7 +2438,8 @@ export class StationBuilder {
       const clamped = Math.max(0, Math.min(1, openRatio));
       runtime.openRatio = clamped;
       const slide = clamped * DOOR_SLIDE_DISTANCE;
-      const trackSideOffset = -runtime.inwardSign * 0.05;
+      // Offset sliding leaves on track side by 0.115m: clears fixed kickplate/mullion by +15mm & train body by +13.5cm
+      const trackSideOffset = -runtime.inwardSign * 0.115;
 
       for (let i = 0; i < runtime.doorCentersZ.length; i++) {
         const dz = runtime.doorCentersZ[i];
@@ -2448,7 +2546,7 @@ export class StationBuilder {
           color: '#DAE0E8',
           roughness: 1.0,
           metalness: 0.05,
-          envMapIntensity: 1.42,
+          envMapIntensity: 0.85,
         }),
       );
 
@@ -2457,7 +2555,7 @@ export class StationBuilder {
           color: '#D5DCE4',
           roughness: 0.36,
           metalness: 0.56,
-          envMapIntensity: 1.15,
+          envMapIntensity: 0.92,
         }),
       );
 
@@ -2466,7 +2564,7 @@ export class StationBuilder {
           color: '#EEF2F7',
           roughness: 0.5,
           metalness: 0.24,
-          envMapIntensity: 1.05,
+          envMapIntensity: 0.85,
         }),
       );
 
@@ -2474,7 +2572,7 @@ export class StationBuilder {
         new THREE.MeshPhysicalMaterial({
           color: '#E6F2FC',
           emissive: '#CFE6FA',
-          emissiveIntensity: 0.22,
+          emissiveIntensity: 0.14,
           roughness: 0.14,
           metalness: 0.02,
           transparent: true,
@@ -2492,7 +2590,7 @@ export class StationBuilder {
           opacity: 0.14,
           clearcoat: 1.0,
           clearcoatRoughness: 0.04,
-          envMapIntensity: 1.5,
+          envMapIntensity: 0.85,
           depthWrite: false,
         }),
       );
@@ -2502,7 +2600,7 @@ export class StationBuilder {
           color: '#BCC4CE',
           roughness: 0.4,
           metalness: 0.72,
-          envMapIntensity: 1.15,
+          envMapIntensity: 0.95,
         }),
       );
 
@@ -2519,7 +2617,7 @@ export class StationBuilder {
           roughness: 0.42,
           metalness: 0.62,
           side: THREE.DoubleSide,
-          envMapIntensity: 1.0,
+          envMapIntensity: 0.85,
         }),
       );
 
@@ -2549,7 +2647,7 @@ export class StationBuilder {
           color: '#343B45',
           roughness: 0.34,
           metalness: 0.76,
-          envMapIntensity: 1.18,
+          envMapIntensity: 0.95,
         }),
       );
 
@@ -2600,55 +2698,61 @@ export class StationBuilder {
         addBox(gx, 1.1, vCutMidZ, 0.08, 0.06, vCutLen + 0.14, stainlessMat);
       }
 
-      // Glossy speckled dark granite apron at top landing of ascending stairs/escalator
-      addBox(0, 0.004, 3.6, 4.8, 0.008, 3.2, blackGraniteMat);
+      // Glossy speckled dark granite apron at top landing of ascending stairs/escalator (stops cleanly at cross tactile z=4.62)
+      addBox(0, 0.008, 3.31, 4.8, 0.016, 2.62, blackGraniteMat);
 
-      // Continuous yellow tactile strips along both PAKS edges + cross tactile connector south of stair landing
-      addBox(-4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(0, 0.007, 4.9, 8.8, 0.014, 0.56, tactileCrossMat);
+      // Continuous yellow tactile strips along both PAKS edges + non-overlapping cross tactile connector (top 32mm)
+      addBox(-4.4, 0.016, 0, 0.56, 0.032, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(4.4, 0.016, 0, 0.56, 0.032, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(0, 0.016, 4.9, 8.24, 0.032, 0.56, tactileCrossMat);
 
-      // Diagonal natural sunlight streaks across gray stone floor & yellow tactile strips (split cleanly around stairwell)
+      // Diagonal natural sunlight streaks across gray stone floor (soft opacity scaled by outdoorFactor, y=0.036 clear of tactile)
       const sunNorthTex = this.sharedSunlightStreaks.clone();
       sunNorthTex.repeat.set(1.2, 4.2);
       sunNorthTex.needsUpdate = true;
       textureDisposers.push(() => sunNorthTex.dispose());
-      const sunNorthMat = trackMat(
+      viaductSunNorthMat = trackMat(
         new THREE.MeshBasicMaterial({
           map: sunNorthTex,
           color: '#FFF6DE',
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.14,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         }),
       );
       const sunNorthPlane = new THREE.Mesh(
         trackGeo(new THREE.PlaneGeometry(10.2, 36.4)),
-        sunNorthMat,
+        viaductSunNorthMat,
       );
       sunNorthPlane.rotation.x = -Math.PI / 2;
-      sunNorthPlane.position.set(0, 0.018, -27.2);
+      sunNorthPlane.position.set(0, 0.036, -27.2);
       root.add(sunNorthPlane);
 
       const sunSouthTex = this.sharedSunlightStreaks.clone();
       sunSouthTex.repeat.set(1.2, 5.0);
       sunSouthTex.needsUpdate = true;
       textureDisposers.push(() => sunSouthTex.dispose());
-      const sunSouthMat = trackMat(
+      viaductSunSouthMat = trackMat(
         new THREE.MeshBasicMaterial({
           map: sunSouthTex,
           color: '#FFF6DE',
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.14,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         }),
       );
       const sunSouthPlane = new THREE.Mesh(
         trackGeo(new THREE.PlaneGeometry(10.2, 42.6)),
-        sunSouthMat,
+        viaductSunSouthMat,
       );
       sunSouthPlane.rotation.x = -Math.PI / 2;
-      sunSouthPlane.position.set(0, 0.018, 24.0);
+      sunSouthPlane.position.set(0, 0.036, 24.0);
       root.add(sunSouthPlane);
 
       // Full-height PAKS + sunlit open precast track beds on BOTH sides
@@ -2693,23 +2797,21 @@ export class StationBuilder {
         glassMesh.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
         root.add(glassMesh);
 
-        // Two dark charcoal perforated horizontal metal bands (lower acoustic + upper signage/shading)
+        // Two dark charcoal perforated horizontal metal bands (+0.025m clear of curtain post inner faces at ±0.07; no alphaTest shadow cost)
         const lowerPerf = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(outerCurtainSpan, 0.56)),
           perfBandMat,
         );
-        lowerPerf.position.set(wallX - sideSign * 0.06, 0.82, 0);
+        lowerPerf.position.set(wallX - sideSign * 0.095, 0.82, 0);
         lowerPerf.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
-        lowerPerf.castShadow = true;
         root.add(lowerPerf);
 
         const upperPerf = new THREE.Mesh(
           trackGeo(new THREE.PlaneGeometry(outerCurtainSpan, 0.92)),
           perfBandMat,
         );
-        upperPerf.position.set(wallX - sideSign * 0.06, 2.6, 0);
+        upperPerf.position.set(wallX - sideSign * 0.095, 2.6, 0);
         upperPerf.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
-        upperPerf.castShadow = true;
         root.add(upperPerf);
 
         // Horizontal curtain transoms framing perforated bands & roof eaves
@@ -2739,13 +2841,13 @@ export class StationBuilder {
         clamps.instanceMatrix.needsUpdate = true;
         root.add(posts, clamps);
 
-        // Large white pink-bordered Station Nameplates ("M7 KAĞITHANE" / "M7 ALİBEYKÖY") along upper perforated band
+        // Large white pink-bordered Station Nameplates ("M7 KAĞITHANE" / "M7 ALİBEYKÖY") cleanly +0.030m proud of upperPerf
         for (const sz of [-34, -18, 0, 18, 34]) {
           const nameplate = new THREE.Mesh(
             trackGeo(new THREE.PlaneGeometry(3.25, 0.72)),
             stationSignMat,
           );
-          nameplate.position.set(wallX - sideSign * 0.11, 2.6, sz);
+          nameplate.position.set(wallX - sideSign * 0.125, 2.6, sz);
           nameplate.rotation.y = sideSign > 0 ? -Math.PI / 2 : Math.PI / 2;
           root.add(nameplate);
         }
@@ -2764,7 +2866,7 @@ export class StationBuilder {
           trackGeo(new THREE.PlaneGeometry(10.6, 0.86)),
           perfEndMat,
         );
-        endPerf.position.set(0, 2.6, endZ - endSign * 0.06);
+        endPerf.position.set(0, 2.6, endZ - endSign * 0.095);
         endPerf.rotation.y = endSign > 0 ? Math.PI : 0;
         root.add(endPerf);
 
@@ -2772,7 +2874,7 @@ export class StationBuilder {
           trackGeo(new THREE.PlaneGeometry(3.2, 0.72)),
           stationSignMat,
         );
-        endNameplate.position.set(0, 2.6, endZ - endSign * 0.09);
+        endNameplate.position.set(0, 2.6, endZ - endSign * 0.125);
         endNameplate.rotation.y = endSign > 0 ? Math.PI : 0;
         root.add(endNameplate);
       }
@@ -2860,7 +2962,6 @@ export class StationBuilder {
       // --- Exposed Structural Steel H-Columns + Diagonal V-Struts Along Center Spine (x = 0) ---
       const colZs = [-38, -28, -18, 10, 20, 30, 40];
       const strutLen = 2.85;
-      const strutGeo = trackGeo(new THREE.BoxGeometry(0.14, strutLen, 0.14));
       for (const cz of colZs) {
         // 3-part exposed steel H-column (web + two outer flanges)
         addBox(0, 2.75, cz, 0.1, 5.5, 0.44, steelStructureMat, false, true, true);
@@ -2871,13 +2972,12 @@ export class StationBuilder {
         addBox(0, 2.38, cz, 0.48, 0.14, 0.52, pinkAccentMat);
         addBox(0, 2.22, cz, 0.48, 0.1, 0.52, accentPanelMat);
 
-        // Diagonal steel V-struts supporting canopy rafters
+        // Diagonal steel V-struts supporting canopy rafters (batched into shadow-casting steel mesh)
         for (const dirX of [-1, 1]) {
-          const strut = new THREE.Mesh(strutGeo, steelStructureMat);
-          strut.position.set(dirX * 1.15, 4.42, cz);
-          strut.rotation.z = -dirX * 0.72;
-          strut.castShadow = true;
-          root.add(strut);
+          const strutGeo = new THREE.BoxGeometry(0.14, strutLen, 0.14);
+          strutGeo.rotateZ(-dirX * 0.72);
+          strutGeo.translate(dirX * 1.15, 4.42, cz);
+          pushStaticGeometry(strutGeo, steelStructureMat, true, false);
         }
 
         player.addWallCollider({
@@ -2894,8 +2994,8 @@ export class StationBuilder {
       const hangerRodGeo = trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 1.28, 6));
       for (const tx of [-2.45, 2.45]) {
         addBox(tx, 4.22, 0, 0.56, 0.055, PLATFORM_LENGTH - 2, cableTrayMat);
-        addBox(tx - 0.28, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
-        addBox(tx + 0.28, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
+        addBox(tx - 0.295, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
+        addBox(tx + 0.295, 4.26, 0, 0.03, 0.11, PLATFORM_LENGTH - 2, cableTrayMat);
         // Slim linear white architectural light fixtures under cable tray
         addBox(tx, 4.16, 0, 0.12, 0.04, PLATFORM_LENGTH - 4, ledEmissiveMat);
 
@@ -2919,27 +3019,19 @@ export class StationBuilder {
       // --- Metallic Perforated Platform Benches along Center Spine (refs/Kağıthane_Metro_İstasyonu_M7_2024.jpg) ---
       const benchZs = [-33, -23, -13, 15, 25, 35];
       for (const bz of benchZs) {
-        // Back-to-back contoured dark perforated metal seats & slanted backrests
-        addBox(-0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, true, true);
-        addBox(0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, true, true);
+        // Back-to-back contoured dark perforated metal seats & slanted backrests (batched, no shadow-pass overhead)
+        addBox(-0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, false, true);
+        addBox(0.27, 0.45, bz, 0.46, 0.055, 2.75, perfBenchMat, false, false, true);
 
-        const backWest = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(0.045, 0.42, 2.75)),
-          perfBenchMat,
-        );
-        backWest.position.set(-0.06, 0.68, bz);
-        backWest.rotation.z = 0.14;
-        backWest.castShadow = true;
-        root.add(backWest);
+        const backWestGeo = new THREE.BoxGeometry(0.045, 0.42, 2.75);
+        backWestGeo.rotateZ(0.14);
+        backWestGeo.translate(-0.06, 0.68, bz);
+        pushStaticGeometry(backWestGeo, perfBenchMat, false, true);
 
-        const backEast = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(0.045, 0.42, 2.75)),
-          perfBenchMat,
-        );
-        backEast.position.set(0.06, 0.68, bz);
-        backEast.rotation.z = -0.14;
-        backEast.castShadow = true;
-        root.add(backEast);
+        const backEastGeo = new THREE.BoxGeometry(0.045, 0.42, 2.75);
+        backEastGeo.rotateZ(-0.14);
+        backEastGeo.translate(0.06, 0.68, bz);
+        pushStaticGeometry(backEastGeo, perfBenchMat, false, true);
 
         // Brushed stainless steel U-legs & tubular armrests
         for (const lz of [bz - 1.15, bz, bz + 1.15]) {
@@ -2966,7 +3058,7 @@ export class StationBuilder {
           map: redPillar.texture,
           roughness: 0.28,
           metalness: 0.18,
-          envMapIntensity: 1.0,
+          envMapIntensity: 0.9,
         }),
       );
       const redPillarBodyMat = trackMat(
@@ -2974,35 +3066,47 @@ export class StationBuilder {
           color: '#C8232C',
           roughness: 0.3,
           metalness: 0.2,
-          envMapIntensity: 1.0,
+          envMapIntensity: 0.9,
         }),
       );
+      const redPillarFaceGeo = trackGeo(new THREE.BoxGeometry(0.38, 2.26, 0.252));
+      const redPillarFaceMats = [
+        redPillarBodyMat,
+        redPillarBodyMat,
+        redPillarBodyMat,
+        redPillarBodyMat,
+        redPillarFaceMat,
+        redPillarFaceMat,
+      ];
       for (const pz of [-20.5, 12.5, 32.5]) {
+        // Outer red steel frame (depth 0.22 -> ±0.110) + protruding 6-material graphic core (±0.126 = +16mm clear!)
         addBox(0, 1.18, pz, 0.42, 2.36, 0.22, redPillarBodyMat, true, true, true);
         addBox(0, 0.04, pz, 0.48, 0.08, 0.28, darkSteelMat);
 
-        const faceW = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.38, 2.26)), redPillarFaceMat);
-        faceW.position.set(0, 1.18, pz + 0.115);
-        root.add(faceW);
-
-        const faceE = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.38, 2.26)), redPillarFaceMat);
-        faceE.position.set(0, 1.18, pz - 0.115);
-        faceE.rotation.y = Math.PI;
-        root.add(faceE);
+        const faceCore = new THREE.Mesh(redPillarFaceGeo, redPillarFaceMats);
+        faceCore.position.set(0, 1.18, pz);
+        root.add(faceCore);
       }
 
       // Freestanding double-sided Exit Directory & Transfer Totem Boards along center spine
+      const totemCoreGeo = trackGeo(new THREE.BoxGeometry(1.48, 1.0, 0.096));
+      const totemCoreMats = [
+        aluminumMat,
+        aluminumMat,
+        aluminumMat,
+        aluminumMat,
+        exitDirWallMat,
+        exitDirWallMat,
+      ];
       for (const dz of [-15.5, 6.8]) {
-        addBox(0, 1.35, dz, 1.56, 1.08, 0.08, aluminumMat, true);
+        // Aluminum frame (depth 0.06 -> ±0.030) + protruding 6-material display core (±0.048 = +18mm clear!)
+        addBox(0, 1.35, dz, 1.56, 1.08, 0.06, aluminumMat, true);
         addBox(-0.74, 0.9, dz, 0.06, 1.8, 0.08, stainlessMat);
         addBox(0.74, 0.9, dz, 0.06, 1.8, 0.08, stainlessMat);
-        const f1 = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.48, 1.0)), exitDirWallMat);
-        f1.position.set(0, 1.35, dz + 0.045);
-        root.add(f1);
-        const f2 = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.48, 1.0)), exitDirWallMat);
-        f2.position.set(0, 1.35, dz - 0.045);
-        f2.rotation.y = Math.PI;
-        root.add(f2);
+
+        const totemCore = new THREE.Mesh(totemCoreGeo, totemCoreMats);
+        totemCore.position.set(0, 1.35, dz);
+        root.add(totemCore);
       }
 
       // --- Hanging Viaduct Wayfinding Signs, Live LED Screens, Exit Signs & CCTV ---
@@ -3039,20 +3143,23 @@ export class StationBuilder {
         4.18,
       );
 
-      // --- Lightweight Procedural Istanbul Outdoor Backdrop (Visible Through Full Glass Curtain Walls & Viaduct Approaches) ---
-      const skyDome = new THREE.Mesh(
-        trackGeo(new THREE.SphereGeometry(320, 24, 16)),
-        trackMat(
-          new THREE.MeshBasicMaterial({
-            map: this.sharedViaductSky,
-            side: THREE.BackSide,
-            fog: false,
-            depthWrite: false,
-          }),
-        ),
+      // --- Lightweight Procedural Istanbul Outdoor Backdrop (Fades & hides cleanly via setOutdoorFactor underground) ---
+      viaductSkyDomeMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: this.sharedViaductSky,
+          side: THREE.BackSide,
+          fog: false,
+          transparent: true,
+          opacity: 1,
+          depthWrite: false,
+        }),
       );
-      skyDome.position.set(0, 14, 0);
-      root.add(skyDome);
+      viaductSkyDome = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(320, 24, 16)),
+        viaductSkyDomeMat,
+      );
+      viaductSkyDome.position.set(0, 14, 0);
+      root.add(viaductSkyDome);
 
       // Valley ground plane + sloping green Istanbul hillsides flanking ±X
       const valleyGroundMat = trackMat(
@@ -3303,14 +3410,14 @@ export class StationBuilder {
         rampAxis: 'none',
       });
 
-      // Glossy speckled black granite inlay around staircase/escalator landing (matches refs/m7kazimkarabekir.jpg)
-      addBox(0, 0.004, 4.9, 5.2, 0.008, 6.2, blackGraniteMat);
+      // Glossy speckled black granite inlay around staircase/escalator landing (top 16mm + polygonOffset)
+      addBox(0, 0.008, 4.9, 5.2, 0.016, 6.2, blackGraniteMat);
 
-      // Continuous ribbed yellow tactile paving strips along both PAKS edges + stair landing connectors
-      addBox(-4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(4.4, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(0, 0.007, 6.6, 8.8, 0.014, 0.56, tactileCrossMat);
-      addBox(-1.1, 0.007, 4.4, 0.56, 0.014, 4.4, tactileShortZMat);
+      // Continuous ribbed yellow tactile paving strips (top 32mm, +16mm proud of granite; zero T-junction overlap)
+      addBox(-4.4, 0.016, 0, 0.56, 0.032, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(4.4, 0.016, 0, 0.56, 0.032, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(0, 0.016, 6.6, 8.24, 0.032, 0.56, tactileCrossMat);
+      addBox(-1.1, 0.016, 4.26, 0.56, 0.032, 4.12, tactileShortZMat);
 
       // Platform end bulkhead walls (Z = -46 and Z = +46), width 10.9m to clear train body at x ±5.63
       addBox(0, 2.25, -PLATFORM_HALF_LEN - 0.15, 10.9, 4.5, 0.3, wallPanelMat, true);
@@ -3324,13 +3431,13 @@ export class StationBuilder {
       addBox(0, 3.72, -PLATFORM_HALF_LEN + 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
       addBox(0, 3.72, PLATFORM_HALF_LEN - 0.02, 10.7, 0.1, 0.04, ceilingShadowTrimMat);
 
-      // Structural support columns clad in seamed composite panels with M7 pink + per-station architectural accent ring
+      // Structural support columns clad in seamed composite panels (capped cleanly at y=3.67 beneath ceiling grid beams)
       for (const cz of [-32, -16, 16, 32]) {
-        addBox(0, 2.0, cz, 0.65, 4.0, 0.65, columnCladdingMat, true);
+        addBox(0, 1.835, cz, 0.65, 3.67, 0.65, columnCladdingMat, true);
         addBox(0, 2.34, cz, 0.69, 0.14, 0.69, pinkAccentMat);
         addBox(0, 2.16, cz, 0.69, 0.14, 0.69, accentPanelMat);
         addBox(0, 0.07, cz, 0.71, 0.14, 0.71, skirtingTrimMat);
-        addBox(0, 3.74, cz, 0.71, 0.12, 0.71, ceilingShadowTrimMat);
+        addBox(0, 3.61, cz, 0.71, 0.12, 0.71, ceilingShadowTrimMat);
       }
 
       // Full-height PAKS + Track Beds on BOTH sides
@@ -3562,12 +3669,12 @@ export class StationBuilder {
         rampAxis: 'none',
       });
 
-      // Glossy black granite inlay at foot of staircase/escalator
-      addBox(shaftMidX, 0.004, 4.1, shaftW + 0.6, 0.008, 4.2, blackGraniteMat);
+      // Glossy black granite inlay at foot of staircase/escalator (top 16mm + polygonOffset)
+      addBox(shaftMidX, 0.008, 4.1, shaftW + 0.6, 0.016, 4.2, blackGraniteMat);
 
-      // Continuous ribbed yellow tactile strip along PAKS edge + connector to stairs
-      addBox(-3.45, 0.007, 0, 0.56, 0.014, PLATFORM_LENGTH - 1.5, tactileLongMat);
-      addBox(-1.6, 0.007, 4.0, 3.7, 0.014, 0.56, tactileCrossMat);
+      // Continuous ribbed yellow tactile strip along PAKS edge + non-overlapping cross connector (top 32mm)
+      addBox(-3.45, 0.016, 0, 0.56, 0.032, PLATFORM_LENGTH - 1.5, tactileLongMat);
+      addBox(-1.46, 0.016, 4.0, 3.42, 0.032, 0.56, tactileCrossMat);
 
       // End bulkhead walls (clearing train body at -4.63) + dark floor skirting & ceiling reveal trim
       addBox((-4.45 + 3.0) / 2, 2.35, -PLATFORM_HALF_LEN - 0.15, 7.45, 4.7, 0.3, wallPanelMat, true);
@@ -3615,7 +3722,7 @@ export class StationBuilder {
             color: '#DCE1E8',
             roughness: 1.0,
             metalness: 0.12,
-            envMapIntensity: 0.98,
+            envMapIntensity: 0.92,
             side: THREE.DoubleSide,
           }),
         );
@@ -3692,18 +3799,18 @@ export class StationBuilder {
       addVaultSpan(-PLATFORM_HALF_LEN, bayMinZ);
       addVaultSpan(bayMaxZ, PLATFORM_HALF_LEN);
 
-      // Architectural stairwell-bay ceiling & transition bulkheads sealing the vaulted crown flush beneath concourse slab (y <= 4.68)
+      // Architectural stairwell-bay ceiling & transition bulkheads capped cleanly beneath concourse slab (y <= 4.65)
       const bayLen = bayMaxZ - bayMinZ;
       const bayCenterZ = (bayMinZ + bayMaxZ) / 2;
       const westWalkW = shaftMinX - 0.12 - -4.45;
       const westWalkCenterX = (-4.45 + (shaftMinX - 0.12)) / 2;
       // Flat ceiling over west walkway beside stairs (x in [-4.45 .. shaftMinX - 0.12])
       addBox(westWalkCenterX, 4.42, bayCenterZ, westWalkW, 0.2, bayLen, darkCeilingMat);
-      // Vertical composite fascia above west PAKS sealing plenum (x = -4.35, y = 3.35 .. 4.68)
-      addBox(-4.35, 4.015, bayCenterZ, 0.2, 1.33, bayLen + 0.2, bulkheadCladdingMat);
-      // North & South vertical portal headers over west walkway closing vault arch into concourse slab (y = 3.82 .. 4.68)
-      addBox(westWalkCenterX, 4.25, bayMinZ, westWalkW + 0.12, 0.86, 0.2, bulkheadCladdingMat);
-      addBox(westWalkCenterX, 4.25, bayMaxZ, westWalkW + 0.12, 0.86, 0.2, bulkheadCladdingMat);
+      // Vertical composite fascia above west PAKS sealing plenum (x = -4.35, y = 3.35 .. 4.65)
+      addBox(-4.35, 4.0, bayCenterZ, 0.2, 1.3, bayLen + 0.2, bulkheadCladdingMat);
+      // North & South vertical portal headers over west walkway closing vault arch into concourse slab (y = 3.82 .. 4.65)
+      addBox(westWalkCenterX, 4.235, bayMinZ, westWalkW + 0.12, 0.83, 0.2, bulkheadCladdingMat);
+      addBox(westWalkCenterX, 4.235, bayMaxZ, westWalkW + 0.12, 0.83, 0.2, bulkheadCladdingMat);
       // South curved-wall architectural pilaster bridging cut edge cleanly into east stairwell bulkhead
       addBox(2.67, 1.88, bayMaxZ, 0.38, 3.76, 0.22, bulkheadCladdingMat);
       addBox(2.67, 0.06, bayMaxZ + 0.12, 0.4, 0.12, 0.04, skirtingTrimMat);
@@ -3719,6 +3826,16 @@ export class StationBuilder {
       const wallXAtSign = 2.82 - Math.pow(signT, 1.55) * 0.95;
       const wallSlope = (1.55 * 0.95 * Math.pow(signT, 0.55)) / 3.75;
       const wallTiltRad = Math.atan(wallSlope);
+      const wallSignBackingGeo = trackGeo(new THREE.BoxGeometry(3.45, 0.82, 0.064));
+      const wallSignCoreGeo = trackGeo(new THREE.BoxGeometry(3.38, 0.76, 0.1));
+      const wallSignCoreMats = [
+        aluminumMat,
+        aluminumMat,
+        aluminumMat,
+        aluminumMat,
+        stationSignMat,
+        aluminumMat,
+      ];
 
       for (const sz of [-30, -14, 10, 26, 40]) {
         const wallSignGroup = new THREE.Group();
@@ -3727,13 +3844,12 @@ export class StationBuilder {
         wallSignGroup.rotation.y = -Math.PI / 2;
         wallSignGroup.rotation.x = wallTiltRad;
 
-        // Extruded 3D silver/white bevel backing frame
-        const backing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.45, 0.82, 0.09)), aluminumMat);
+        // Extruded 3D silver/white bevel backing frame (±0.032) + protruding 6-material graphic core (±0.050 = +18mm clear!)
+        const backing = new THREE.Mesh(wallSignBackingGeo, aluminumMat);
         wallSignGroup.add(backing);
 
-        const face = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(3.38, 0.76)), stationSignMat);
-        face.position.z = 0.048;
-        wallSignGroup.add(face);
+        const core = new THREE.Mesh(wallSignCoreGeo, wallSignCoreMats);
+        wallSignGroup.add(core);
 
         root.add(wallSignGroup);
       }
@@ -3774,6 +3890,9 @@ export class StationBuilder {
       );
     }
 
+    // Merge all batched static opaque station meshes into minimal draw calls
+    flushStaticBatches();
+
     // =========================================================================
     // 5. RUNTIME UPDATE & DISPOSAL
     // =========================================================================
@@ -3802,6 +3921,20 @@ export class StationBuilder {
         if (side === 'both' || wall.side === side) {
           wall.indicatorMat.emissiveIntensity = intensity;
         }
+      }
+    };
+
+    const setOutdoorFactor = (outdoorFactor: number): void => {
+      const of = Math.max(0, Math.min(1, outdoorFactor));
+      if (viaductSkyDome && viaductSkyDomeMat) {
+        viaductSkyDome.visible = of > 0.01;
+        viaductSkyDomeMat.opacity = of;
+      }
+      if (viaductSunNorthMat) {
+        viaductSunNorthMat.opacity = 0.14 * of;
+      }
+      if (viaductSunSouthMat) {
+        viaductSunSouthMat.opacity = 0.14 * of;
       }
     };
 
@@ -3854,6 +3987,12 @@ export class StationBuilder {
     };
 
     const dispose = (): void => {
+      root.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
+      root.clear();
       for (const d of textureDisposers) {
         d();
       }
@@ -3875,6 +4014,7 @@ export class StationBuilder {
       setDoorsOpen,
       setTrainEta,
       setDoorIndicator,
+      setOutdoorFactor,
       update,
       dispose,
     };

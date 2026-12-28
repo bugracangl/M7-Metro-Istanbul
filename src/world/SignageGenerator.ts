@@ -37,15 +37,25 @@ export interface TrainLcdInfo {
   direction: MetroDirection;
   serviceLine: ServiceLine;
   destinationName: string;
+  mode: 'next' | 'current';
   modeLabel: string;
   stationName: string;
   transferText: string;
-  currentIndex: number;
+  currentStationIndex: number;
+  nextStationIndex: number | null;
+  blinkOn: boolean;
+  isTerminal?: boolean;
 }
 
 export interface TrainLcdScreenHandle {
   texture: THREE.CanvasTexture;
   update: (info: TrainLcdInfo) => void;
+  dispose: () => void;
+}
+
+export interface TrainCoveInfoScreenHandle {
+  texture: THREE.CanvasTexture;
+  update: (elapsedSec: number) => void;
   dispose: () => void;
 }
 
@@ -704,7 +714,7 @@ export class SignageGenerator {
         }
       }
 
-      // Draw station ticks, nodes, angled names, transfer badges, and Mecidiyeköy "Mekik Aktarma" badge
+      // Draw station ticks, nodes, angled names, and transfer badges
       for (let i = 0; i < orderedStations.length; i++) {
         const st = orderedStations[i];
         const x = startX + i * stepX;
@@ -776,30 +786,6 @@ export class SignageGenerator {
             const by = lineY + 86;
             this.drawTransferBadge(ctx, code, bx, by, badgeSize, passed, false);
           }
-        }
-
-        // Clear "Mekik Aktarma" badge at Mecidiyeköy (index 2)
-        if (st.index === MECIDIYEKOY_STATION_INDEX) {
-          const pillW = 220;
-          const pillH = 44;
-          const pillR = 22;
-          const pillX = Math.max(24, Math.min(w - pillW - 24, x - pillW / 2));
-          const pillY = lineY + 126;
-
-          ctx.save();
-          this.drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillR);
-          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-          ctx.fill();
-          ctx.lineWidth = 4;
-          ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
-          ctx.stroke();
-
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('Mekik Aktarma', pillX + pillW / 2, pillY + pillH / 2 + 1);
-          ctx.restore();
         }
 
         // Angled station name above the line
@@ -1599,143 +1585,286 @@ export class SignageGenerator {
 
   public createTrainLcdScreen(): TrainLcdScreenHandle {
     const canvas = document.createElement('canvas');
-    canvas.width = 1024;
-    canvas.height = 160;
+    canvas.width = 1536;
+    canvas.height = 304;
     const ctx = canvas.getContext('2d')!;
     const texture = this.configureTexture(canvas);
 
     let lastKey = '';
     let lastInfo: TrainLcdInfo | null = null;
 
+    const shortDrmNames: Record<string, [string, string?]> = {
+      'Veysel Karani - Akşemsettin': ['Veysel Karani', 'Akşemsettin'],
+      'Kazım Karabekir': ['Kazım', 'Karabekir'],
+      'Karadeniz Mahallesi': ['Karadeniz', 'Mahallesi'],
+      'Tekstilkent - Giyimkent': ['Tekstilkent', 'Giyimkent'],
+      'Göztepe Mahallesi': ['Göztepe', 'Mahallesi'],
+    };
+
     const draw = (info: TrainLcdInfo) => {
       const w = canvas.width;
       const h = canvas.height;
 
-      // Dark navy LCD background
-      ctx.fillStyle = '#0B1020';
+      // Crisp modern Istanbul Metro M7 DRM light-silver LCD panel
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+      bgGrad.addColorStop(0, '#F5F7FA');
+      bgGrad.addColorStop(1, '#E9EEF5');
+      ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // Left M7 pink header block (0..252 px)
-      const headerW = 252;
-      ctx.fillStyle = M7_COLORS.LINE_PINK;
-      ctx.fillRect(0, 0, headerW, h);
+      // Top dark navy header bar (h = 68px)
+      const headerH = 68;
+      ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+      ctx.fillRect(0, 0, w, headerH);
 
-      this.drawM7Logo(ctx, 54, h / 2, 40);
+      // Left M7 pink direction block (0..370px)
+      const dirBlockW = 370;
+      ctx.fillStyle = M7_COLORS.LINE_PINK;
+      ctx.fillRect(0, 0, dirBlockW, headerH);
+      this.drawM7Logo(ctx, 44, headerH / 2, 26);
 
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      const dirTop = info.destinationName;
-      let dirFontSize = 26;
-      ctx.font = `700 ${dirFontSize}px "Segoe UI", Arial, sans-serif`;
-      const maxDirW = headerW - 114;
-      const measuredDir = ctx.measureText(dirTop).width;
-      if (measuredDir > maxDirW) {
-        dirFontSize = Math.max(19, Math.floor((dirFontSize * maxDirW) / measuredDir));
-        ctx.font = `700 ${dirFontSize}px "Segoe UI", Arial, sans-serif`;
-      }
-      ctx.fillText(dirTop, 104, info.serviceLine === 'SHUTTLE' ? h / 2 - 24 : h / 2 - 16);
-      ctx.font = '700 24px "Segoe UI", Arial, sans-serif';
-      ctx.fillText('Yönü', 104, info.serviceLine === 'SHUTTLE' ? h / 2 + 4 : h / 2 + 18);
+      const destUpper = info.destinationName.toLocaleUpperCase('tr-TR');
+      ctx.font = '800 26px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(destUpper, 82, 26, dirBlockW - 96);
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.font = '700 18px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('YÖNÜ  →', 82, 51, dirBlockW - 96);
 
-      if (info.serviceLine === 'SHUTTLE') {
-        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
-        ctx.fillRect(104, h / 2 + 22, 86, 22);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = '800 14px "Segoe UI", Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('MEKİK', 147, h / 2 + 34);
-        ctx.textAlign = 'left';
-      }
+      // Header center: Mode pill + bold active/approaching station name
+      const pillX = dirBlockW + 22;
+      const isNextMode = info.mode === 'next';
+      const statusText = isNextMode
+        ? info.isTerminal
+          ? 'GELECEK · SON İSTASYON'
+          : 'GELECEK İSTASYON'
+        : info.isTerminal
+          ? 'SON İSTASYON'
+          : 'İSTASYON';
+      ctx.fillStyle = isNextMode ? '#F59E0B' : '#16A34A';
+      this.drawRoundedRectPath(ctx, pillX, 16, 224, 36, 8);
+      ctx.fill();
+      ctx.fillStyle = '#0D1424';
+      ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(statusText, pillX + 112, 35, 212);
 
-      const contentX = headerW + 24;
-      const maxContentW = w - contentX - 20;
+      // Station title in header
+      const focusIdx =
+        isNextMode && info.nextStationIndex !== null
+          ? info.nextStationIndex
+          : info.currentStationIndex;
+      const focusStation = M7_STATIONS[focusIdx] ?? M7_STATIONS[info.currentStationIndex];
+      const headerTransfers = focusStation?.transfers ?? [];
+      const badgeReserve = headerTransfers.length > 0 ? headerTransfers.length * 46 + 26 : 16;
 
-      // Mode label ("Gelecek İstasyon" / "İstasyon" / "Son İstasyon")
-      ctx.fillStyle = '#9FB3D9';
-      ctx.font = '600 23px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(info.modeLabel, contentX, 36, maxContentW);
-
-      // Station name (auto-fit up to 52px)
-      let nameSize = 52;
-      ctx.font = `700 ${nameSize}px "Segoe UI", Arial, sans-serif`;
-      const measured = ctx.measureText(info.stationName).width;
-      if (measured > maxContentW) {
-        nameSize = Math.max(30, Math.floor((nameSize * maxContentW) / measured));
-        ctx.font = `700 ${nameSize}px "Segoe UI", Arial, sans-serif`;
-      }
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(info.stationName, contentX, 88);
+      ctx.textAlign = 'left';
+      ctx.font = '800 32px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(
+        info.stationName,
+        pillX + 242,
+        headerH / 2 + 1,
+        w - (pillX + 242) - badgeReserve,
+      );
 
-      // Transfer text in turquoise + official transfer badges (including Metrobüs logo)
-      const activeStation = M7_STATIONS[info.currentIndex];
-      const lcdTransfers = activeStation?.transfers ?? [];
-      const badgeReserveW = lcdTransfers.length > 0 ? lcdTransfers.length * 46 + 12 : 0;
-      if (info.transferText) {
-        ctx.fillStyle = M7_COLORS.TRAIN_TURQUOISE;
-        ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(info.transferText, contentX, 126, Math.max(180, maxContentW - badgeReserveW));
-      }
-      if (lcdTransfers.length > 0) {
-        const badgeSize = 36;
-        const badgeGap = 10;
-        const startBx = w - 24 - (lcdTransfers.length - 1) * (badgeSize + badgeGap) - badgeSize / 2;
-        for (let b = 0; b < lcdTransfers.length; b++) {
+      // Header right transfer badges for current/approaching station
+      if (headerTransfers.length > 0) {
+        const bSize = 38;
+        const bGap = 10;
+        const startBx = w - 20 - (headerTransfers.length - 1) * (bSize + bGap) - bSize / 2;
+        for (let b = 0; b < headerTransfers.length; b++) {
           this.drawTransferBadge(
             ctx,
-            lcdTransfers[b],
-            startBx + b * (badgeSize + badgeGap),
-            122,
-            badgeSize,
+            headerTransfers[b],
+            startBx + b * (bSize + bGap),
+            headerH / 2,
+            bSize,
             false,
             true,
           );
         }
       }
 
-      // 17-station progress dots bar at y = 150
-      const barStartX = contentX;
-      const barEndX = w - 24;
-      const barY = 150;
-      const total = M7_STATIONS.length;
-      const step = (barEndX - barStartX) / (total - 1);
+      // Thin M7 pink accent rule below header
+      ctx.fillStyle = M7_COLORS.LINE_PINK;
+      ctx.fillRect(0, headerH, w, 4);
+
+      // --- Full 17-Station Dynamic Route Map (left -> right along active direction) ---
+      const ordered = [...M7_STATIONS];
+      if (info.direction === 'YILDIZ') {
+        ordered.reverse();
+      }
+
       const [serviceMin, serviceMax] = getServiceBounds(info.serviceLine);
+      const isInService = (idx: number) => idx >= serviceMin && idx <= serviceMax;
+      const isPassed = (idx: number) => {
+        if (!isInService(idx)) return false;
+        if (info.direction === 'MAHMUTBEY') {
+          return idx < info.currentStationIndex;
+        }
+        return idx > info.currentStationIndex;
+      };
 
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(barStartX, barY);
-      ctx.lineTo(barEndX, barY);
-      ctx.stroke();
+      const startX = 64;
+      const endX = w - 64;
+      const stepX = (endX - startX) / (ordered.length - 1);
+      const lineY = 236;
 
-      for (let i = 0; i < total; i++) {
-        const stationIdx = info.direction === 'MAHMUTBEY' ? i : total - 1 - i;
-        const x = barStartX + i * step;
-        const isCurrent = stationIdx === info.currentIndex;
-        const inService = stationIdx >= serviceMin && stationIdx <= serviceMax;
-        const passed =
-          inService &&
-          (info.direction === 'MAHMUTBEY'
-            ? stationIdx < info.currentIndex
-            : stationIdx > info.currentIndex);
+      // 1. Route line segments
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'butt';
+      for (let i = 0; i < ordered.length - 1; i++) {
+        const a = ordered[i];
+        const b = ordered[i + 1];
+        const x1 = startX + i * stepX;
+        const x2 = startX + (i + 1) * stepX;
 
-        ctx.fillStyle = isCurrent
-          ? '#1DB46A'
-          : !inService
-            ? 'rgba(236, 147, 181, 0.32)'
-            : passed
-              ? '#7D8591'
-              : M7_COLORS.LINE_PINK;
-        ctx.beginPath();
-        ctx.arc(x, barY, isCurrent ? 5.5 : 3.5, 0, Math.PI * 2);
-        ctx.fill();
+        const segInService = isInService(a.index) && isInService(b.index);
+        const isActiveLeg =
+          info.nextStationIndex !== null &&
+          ((a.index === info.currentStationIndex && b.index === info.nextStationIndex) ||
+            (b.index === info.currentStationIndex && a.index === info.nextStationIndex));
+        const segPassed =
+          segInService && !isActiveLeg && (isPassed(a.index) || isPassed(b.index));
 
-        if (stationIdx === MECIDIYEKOY_STATION_INDEX && !isCurrent) {
-          ctx.strokeStyle = M7_COLORS.TRAIN_TURQUOISE;
-          ctx.lineWidth = 1.6;
+        if (!segInService) {
+          ctx.save();
+          ctx.setLineDash([10, 8]);
+          ctx.strokeStyle = '#C7B8C5';
           ctx.beginPath();
-          ctx.arc(x, barY, 5.2, 0, Math.PI * 2);
+          ctx.moveTo(x1, lineY);
+          ctx.lineTo(x2, lineY);
           ctx.stroke();
+          ctx.restore();
+        } else if (isActiveLeg) {
+          ctx.strokeStyle = info.blinkOn ? '#16A34A' : '#E07AA3';
+          ctx.beginPath();
+          ctx.moveTo(x1, lineY);
+          ctx.lineTo(x2, lineY);
+          ctx.stroke();
+
+          // Moving directional chevron midpoint between current & next station
+          const mx = (x1 + x2) / 2;
+          ctx.fillStyle = info.blinkOn ? '#FFFFFF' : '#FFF7D6';
+          ctx.beginPath();
+          ctx.moveTo(mx + 8, lineY);
+          ctx.lineTo(mx - 5, lineY - 6);
+          ctx.lineTo(mx - 5, lineY + 6);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = segPassed ? '#B2B8C2' : M7_COLORS.LINE_PINK;
+          ctx.beginPath();
+          ctx.moveTo(x1, lineY);
+          ctx.lineTo(x2, lineY);
+          ctx.stroke();
+        }
+      }
+
+      // 2. Station nodes, angled station names & transfer badges (NO "Mekik Aktarma" label)
+      for (let i = 0; i < ordered.length; i++) {
+        const st = ordered[i];
+        const x = startX + i * stepX;
+        const inServ = isInService(st.index);
+        const passed = isPassed(st.index);
+        const isCurrent = st.index === info.currentStationIndex;
+        const isNext = info.nextStationIndex !== null && st.index === info.nextStationIndex;
+
+        if (isNext && !isCurrent) {
+          // 1 Hz blinking next-station beacon
+          if (info.blinkOn) {
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.34)';
+            ctx.beginPath();
+            ctx.arc(x, lineY, 17, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = info.blinkOn ? '#F59E0B' : '#16A34A';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (isCurrent) {
+          // Solid highlighted current station ring
+          ctx.fillStyle = 'rgba(22, 163, 74, 0.24)';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#15803D';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Standard station dot
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(x, lineY, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = !inServ
+            ? '#B9A6B5'
+            : passed
+              ? '#9BA3AE'
+              : M7_COLORS.SIGNAGE_NAVY;
+          ctx.stroke();
+        }
+
+        // Angled readable station names above the line
+        ctx.save();
+        ctx.translate(x - 2, lineY - 18);
+        ctx.rotate((-38 * Math.PI) / 180);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
+        const isHighlighted = isCurrent || isNext;
+        ctx.fillStyle = isNext && !isCurrent
+          ? info.blinkOn
+            ? '#B45309'
+            : '#0F766E'
+          : isCurrent
+            ? '#146C43'
+            : !inServ
+              ? '#7C8596'
+              : passed
+                ? '#98A0AC'
+                : M7_COLORS.SIGNAGE_NAVY;
+        ctx.font = `${isHighlighted ? 800 : 700} ${isHighlighted ? 19 : 17}px "Segoe UI", Arial, sans-serif`;
+
+        const multi = shortDrmNames[st.name];
+        if (multi && multi[1]) {
+          ctx.fillText(multi[0], 0, -9);
+          ctx.fillText(multi[1], 0, 10);
+        } else {
+          ctx.fillText(st.name, 0, 0);
+        }
+        ctx.restore();
+
+        // Compact transfer badges beneath transfer stations (M2, Metrobüs, M11, T5, T4, M3)
+        if (st.transfers.length > 0) {
+          const bSize = 24;
+          const bGap = 4;
+          const totalW = st.transfers.length * bSize + (st.transfers.length - 1) * bGap;
+          const firstBx = x - totalW / 2 + bSize / 2;
+          for (let t = 0; t < st.transfers.length; t++) {
+            this.drawTransferBadge(
+              ctx,
+              st.transfers[t],
+              firstBx + t * (bSize + bGap),
+              lineY + 34,
+              bSize,
+              passed && !isCurrent && !isNext,
+              false,
+            );
+          }
         }
       }
 
@@ -1750,11 +1879,183 @@ export class SignageGenerator {
     return {
       texture,
       update: (info: TrainLcdInfo) => {
-        const key = `${info.direction}|${info.serviceLine}|${info.destinationName}|${info.modeLabel}|${info.stationName}|${info.transferText}|${info.currentIndex}`;
+        const blinkKey = info.nextStationIndex !== null ? (info.blinkOn ? '1' : '0') : '0';
+        const key = `${info.direction}|${info.serviceLine}|${info.destinationName}|${info.mode}|${info.stationName}|${info.currentStationIndex}|${info.nextStationIndex ?? -1}|${info.isTerminal ? 'T' : 'F'}|${blinkKey}`;
         if (key === lastKey) return;
         lastKey = key;
         lastInfo = info;
         draw(info);
+      },
+      dispose: () => {
+        this.logoRedrawCallbacks.delete(redrawOnLogo);
+        texture.dispose();
+      },
+    };
+  }
+
+  /**
+   * Single shared lightweight CanvasTexture for overhead angled ceiling cove LCD info/ad screens
+   * (matching refs/IMG_20261227_090137.jpg), cycling authentic Metro İstanbul public notices every ~8s.
+   */
+  public createTrainCoveInfoScreen(): TrainCoveInfoScreenHandle {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 288;
+    const ctx = canvas.getContext('2d')!;
+    const texture = this.configureTexture(canvas);
+
+    let lastSlide = -1;
+    const SLIDE_COUNT = 4;
+    const SLIDE_DURATION_SEC = 8.0;
+
+    const drawSlide = (slideIndex: number) => {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      if (slideIndex === 0) {
+        // Slide 0: M7 Driverless Line Overview & Interchanges
+        const bg = ctx.createLinearGradient(0, 0, w, h);
+        bg.addColorStop(0, '#132044');
+        bg.addColorStop(1, '#1E3468');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = M7_COLORS.LINE_PINK;
+        ctx.fillRect(0, 0, w, 16);
+        ctx.fillRect(0, h - 12, w, 12);
+
+        this.drawM7Logo(ctx, 78, 96, 44);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 32px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('YILDIZ - MAHMUTBEY', 142, 80, 344);
+        ctx.fillStyle = M7_COLORS.TRAIN_TURQUOISE;
+        ctx.font = '700 21px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('SÜRÜCÜSÜZ METRO HATTI · 17 İSTASYON', 142, 114, 344);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fillRect(36, 158, w - 72, 2);
+
+        ctx.fillStyle = '#DCE6F7';
+        ctx.textAlign = 'center';
+        ctx.font = '700 18px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('RAYLI SİSTEM VE METROBÜS AKTARMALARI', w / 2, 184);
+
+        const codes = ['M2', 'Metrobüs', 'M11', 'T5', 'T4', 'M3'];
+        const bSize = 46;
+        const bGap = 18;
+        const startX = (w - (codes.length * bSize + (codes.length - 1) * bGap)) / 2 + bSize / 2;
+        for (let i = 0; i < codes.length; i++) {
+          this.drawTransferBadge(ctx, codes[i], startX + i * (bSize + bGap), 232, bSize, false, true);
+        }
+      } else if (slideIndex === 1) {
+        // Slide 1: Priority Seating Public Notice
+        ctx.fillStyle = '#F2F6FB';
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = M7_COLORS.TRAIN_TURQUOISE;
+        ctx.fillRect(0, 0, w, 66);
+        this.drawM7Logo(ctx, 42, 33, 22);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 26px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('ÖNCELİKLİ KOLTUKLAR', 78, 34);
+
+        // Stylized turquoise priority seat icon circles
+        const labels = ['YAŞLI', 'HAMİLE', 'ENGELLİ', 'ÇOCUKLU'];
+        for (let i = 0; i < labels.length; i++) {
+          const cx = 82 + i * 116;
+          ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+          ctx.beginPath();
+          ctx.arc(cx, 134, 36, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.font = '800 14px "Segoe UI", Arial, sans-serif';
+          ctx.fillText(labels[i], cx, 135);
+        }
+
+        ctx.fillStyle = M7_COLORS.SIGNAGE_NAVY;
+        ctx.textAlign = 'center';
+        ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('Lütfen öncelikli koltukları ihtiyaç', w / 2, 206);
+        ctx.fillText('sahiplerine bırakalım.', w / 2, 236);
+
+        ctx.fillStyle = M7_COLORS.LINE_PINK;
+        ctx.fillRect(0, h - 14, w, 14);
+      } else if (slideIndex === 2) {
+        // Slide 2: Boarding & Door Safety Notice
+        ctx.fillStyle = '#151E34';
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = M7_COLORS.WARNING_RED;
+        ctx.fillRect(0, 0, w, 62);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 26px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('GÜVENLİ YOLCULUK KURALLARI', w / 2, 32);
+
+        const tips = [
+          '•  İnen yolculara öncelik veriniz.',
+          '•  Kapı kapanma uyarısında araca binmeyiniz.',
+          '•  Sırt çantalarınızı elinizde taşıyınız.',
+        ];
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#EDF3FC';
+        ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+        tips.forEach((tip, i) => {
+          ctx.fillText(tip, 36, 114 + i * 48, w - 72);
+        });
+
+        ctx.fillStyle = M7_COLORS.TACTILE_YELLOW;
+        ctx.fillRect(36, 246, w - 72, 6);
+      } else {
+        // Slide 3: Metro İstanbul Passenger Info / ALO 153
+        const bg = ctx.createLinearGradient(0, 0, w, h);
+        bg.addColorStop(0, '#0D78A8');
+        bg.addColorStop(1, '#1A2B5C');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        this.drawM7Logo(ctx, w / 2, 64, 34);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 30px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('METRO İSTANBUL', w / 2, 128);
+        ctx.fillStyle = '#CBEAFF';
+        ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('İstanbul’un Kalbinde Güvenli Yolculuk', w / 2, 166);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        this.drawRoundedRectPath(ctx, 76, 198, w - 152, 54, 12);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 23px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('ALO 153  ·  metro.istanbul', w / 2, 226);
+      }
+
+      texture.needsUpdate = true;
+    };
+
+    const redrawOnLogo = () => {
+      if (lastSlide >= 0) drawSlide(lastSlide);
+    };
+    this.logoRedrawCallbacks.add(redrawOnLogo);
+
+    drawSlide(0);
+    lastSlide = 0;
+
+    return {
+      texture,
+      update: (elapsedSec: number) => {
+        const idx = Math.floor(Math.max(0, elapsedSec) / SLIDE_DURATION_SEC) % SLIDE_COUNT;
+        if (idx === lastSlide) return;
+        lastSlide = idx;
+        drawSlide(idx);
       },
       dispose: () => {
         this.logoRedrawCallbacks.delete(redrawOnLogo);

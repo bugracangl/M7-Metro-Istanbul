@@ -13,20 +13,30 @@ import { StationBuilder, type BuiltStation, type PaksSide } from './StationBuild
 
 export type StationLoadMode = 'initial' | 'preserve' | 'inTrain';
 
-const STATION_ENV_INTENSITY = 0.86;
-const VIADUCT_ENV_INTENSITY = 0.58;
-const TUNNEL_ENV_INTENSITY = 0.22;
-const STATION_HEMI_INTENSITY = 0.62;
-const VIADUCT_HEMI_INTENSITY = 0.54;
+const STATION_ENV_INTENSITY = 0.78;
+const VIADUCT_ENV_INTENSITY = 0.44;
+const VIADUCT_TRAIN_ENV_INTENSITY = 0.30;
+const TUNNEL_ENV_INTENSITY = 0.24;
+
+const STATION_HEMI_INTENSITY = 0.58;
+const VIADUCT_HEMI_INTENSITY = 0.48;
+const VIADUCT_TRAIN_HEMI_INTENSITY = 0.36;
 const TUNNEL_HEMI_INTENSITY = 0.16;
-const STATION_KEY_INTENSITY = 0.58;
-const VIADUCT_KEY_INTENSITY = 1.12;
+
+const STATION_KEY_INTENSITY = 0.50;
+const VIADUCT_KEY_INTENSITY = 0.72;
+const VIADUCT_TRAIN_KEY_INTENSITY = 0.36;
+
+const UNDERGROUND_EXPOSURE = 1.02;
+const VIADUCT_EXPOSURE = 0.89;
+const VIADUCT_TRAIN_EXPOSURE = 0.87;
 
 export class StationManager {
   private readonly signage: SignageGenerator;
   private readonly builder: StationBuilder;
   private readonly stationLightRig = new THREE.Group();
   private readonly stationPointLights: THREE.PointLight[] = [];
+  private readonly stationLightBaseIntensities: number[] = [];
   private readonly turnstileScanListeners = new Set<() => void>();
   private hemiLight!: THREE.HemisphereLight;
   private keyDirLight!: THREE.DirectionalLight;
@@ -34,7 +44,11 @@ export class StationManager {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private daylightEnvRenderTarget: THREE.WebGLRenderTarget | null = null;
 
-  // Scratch colors to keep frame update allocation-free
+  // Single source of truth for outdoor/viaduct daylight (0.0 = underground, 1.0 = open-air viaduct)
+  private outdoorFactor = 0;
+  private targetOutdoorFactor = 0;
+
+  // Scratch objects to keep frame update strictly allocation-free
   private readonly tunnelBgColor = new THREE.Color('#0c0f15');
   private readonly viaductBgColor = new THREE.Color('#6EAEE2');
   private readonly viaductFogColor = new THREE.Color('#9AC4E6');
@@ -43,11 +57,13 @@ export class StationManager {
   private readonly viaductHemiSky = new THREE.Color('#b6daf6');
   private readonly viaductHemiGround = new THREE.Color('#4a4e54');
   private readonly undergroundKeyColor = new THREE.Color('#fffbf4');
-  private readonly viaductKeyColor = new THREE.Color('#fff3dc');
+  private readonly viaductKeyColor = new THREE.Color('#fff1d8');
+  private readonly undergroundKeyPos = new THREE.Vector3(4, 12, -10);
+  private readonly viaductKeyPos = new THREE.Vector3(26, 20, -14);
 
   constructor(
     private readonly scene: THREE.Scene,
-    renderer: THREE.WebGLRenderer,
+    private readonly renderer: THREE.WebGLRenderer,
     private readonly player: PlayerController,
     private readonly interaction: InteractionSystem,
     private readonly metroState: MetroState,
@@ -98,8 +114,8 @@ export class StationManager {
     addPanel(16, 7.6, 0.2, 0, 0.6, -21.8, '#4A5260');
     addPanel(16, 7.6, 0.2, 0, 0.6, 21.8, '#4A5260');
 
-    // Crisp HDR overhead square LED light-boxes
-    const ledHdrColor = new THREE.Color(4.4, 4.7, 5.2);
+    // Controlled HDR overhead square LED light-boxes (crisp reflections without blooming floors)
+    const ledHdrColor = new THREE.Color(2.6, 2.8, 3.1);
     for (let z = -17.5; z <= 17.5; z += 5.0) {
       addPanel(1.35, 0.12, 1.35, -3.4, 4.15, z, ledHdrColor);
       addPanel(1.35, 0.12, 1.35, 3.4, 4.15, z, ledHdrColor);
@@ -108,8 +124,8 @@ export class StationManager {
       }
     }
 
-    // Continuous linear HDR white PAKS cove light strips on left & right walls
-    const coveHdrColor = new THREE.Color(3.6, 3.9, 4.4);
+    // Linear HDR white PAKS cove light strips on left & right walls
+    const coveHdrColor = new THREE.Color(2.2, 2.4, 2.7);
     addPanel(0.25, 0.18, 40, -6.9, 3.15, 0, coveHdrColor);
     addPanel(0.25, 0.18, 40, 6.9, 3.15, 0, coveHdrColor);
 
@@ -120,7 +136,7 @@ export class StationManager {
     addPanel(0.14, 0.32, 36, 7.5, 1.5, 0, '#B0708A');
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(envScene, 0.012);
+    const envTarget = pmrem.fromScene(envScene, 0.016);
 
     for (const g of tempGeos) g.dispose();
     for (const m of tempMats) m.dispose();
@@ -131,11 +147,15 @@ export class StationManager {
 
   private createDaylightEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color('#6FAEE0');
+    envScene.background = new THREE.Color('#5A96C8');
 
     const tempGeos: THREE.BufferGeometry[] = [];
     const tempMats: THREE.Material[] = [];
-    const addMesh = (geo: THREE.BufferGeometry, color: THREE.ColorRepresentation | THREE.Color, pos: [number, number, number]): void => {
+    const addMesh = (
+      geo: THREE.BufferGeometry,
+      color: THREE.ColorRepresentation | THREE.Color,
+      pos: [number, number, number],
+    ): void => {
       const mat = new THREE.MeshBasicMaterial({
         color: color instanceof THREE.Color ? color : new THREE.Color(color),
         toneMapped: false,
@@ -147,18 +167,18 @@ export class StationManager {
       envScene.add(mesh);
     };
 
-    // Crisp Istanbul blue sky zenith, stone ground bounce, urban horizon, and focused specular sun disc
-    addMesh(new THREE.BoxGeometry(40, 0.4, 40), '#5B9CD4', [0, 12, 0]);
-    addMesh(new THREE.BoxGeometry(40, 0.4, 40), '#585A56', [0, -6, 0]);
-    addMesh(new THREE.BoxGeometry(0.4, 10, 40), '#9AC0DF', [-18, 2, 0]);
-    addMesh(new THREE.BoxGeometry(0.4, 10, 40), '#A3C6E4', [18, 2, 0]);
-    addMesh(new THREE.BoxGeometry(40, 10, 0.4), '#96BCDB', [0, 2, -18]);
-    addMesh(new THREE.BoxGeometry(40, 10, 0.4), '#96BCDB', [0, 2, 18]);
-    // Controlled specular sun disc for metallic/glass reflections without diffuse blow-out
-    addMesh(new THREE.SphereGeometry(2.0, 12, 12), new THREE.Color(2.2, 2.0, 1.65), [12, 10, -7]);
+    // Balanced Istanbul sky zenith, muted stone ground bounce, and capped sun disc (no bloom glare spikes)
+    addMesh(new THREE.BoxGeometry(40, 0.4, 40), '#4E89BE', [0, 12, 0]);
+    addMesh(new THREE.BoxGeometry(40, 0.4, 40), '#4C4F4C', [0, -6, 0]);
+    addMesh(new THREE.BoxGeometry(0.4, 10, 40), '#82A9CA', [-18, 2, 0]);
+    addMesh(new THREE.BoxGeometry(0.4, 10, 40), '#88B0D0', [18, 2, 0]);
+    addMesh(new THREE.BoxGeometry(40, 10, 0.4), '#80A6C6', [0, 2, -18]);
+    addMesh(new THREE.BoxGeometry(40, 10, 0.4), '#80A6C6', [0, 2, 18]);
+    // Soft sun highlight below HDR bloom blow-out threshold so metallic train ceiling stays natural
+    addMesh(new THREE.SphereGeometry(2.2, 12, 12), new THREE.Color(1.25, 1.18, 1.05), [12, 10, -7]);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(envScene, 0.018);
+    const envTarget = pmrem.fromScene(envScene, 0.024);
 
     for (const g of tempGeos) g.dispose();
     for (const m of tempMats) m.dispose();
@@ -183,19 +203,20 @@ export class StationManager {
     this.scene.add(this.hemiLight);
 
     this.keyDirLight = new THREE.DirectionalLight('#fffbf4', STATION_KEY_INTENSITY);
-    this.keyDirLight.position.set(4, 12, -10);
+    this.keyDirLight.position.copy(this.undergroundKeyPos);
     this.keyDirLight.castShadow = true;
-    this.keyDirLight.shadow.mapSize.set(2048, 2048);
+    // 1024x1024 PCF shadow map cuts shadow pass fill-rate by 4x while staying crisp across platforms
+    this.keyDirLight.shadow.mapSize.set(1024, 1024);
     this.keyDirLight.shadow.camera.near = 1;
-    this.keyDirLight.shadow.camera.far = 45;
-    this.keyDirLight.shadow.camera.left = -16;
-    this.keyDirLight.shadow.camera.right = 16;
-    this.keyDirLight.shadow.camera.top = 18;
-    this.keyDirLight.shadow.camera.bottom = -18;
-    this.keyDirLight.shadow.bias = -0.0005;
+    this.keyDirLight.shadow.camera.far = 48;
+    this.keyDirLight.shadow.camera.left = -18;
+    this.keyDirLight.shadow.camera.right = 18;
+    this.keyDirLight.shadow.camera.top = 20;
+    this.keyDirLight.shadow.camera.bottom = -20;
+    this.keyDirLight.shadow.bias = -0.0006;
     this.scene.add(this.keyDirLight);
 
-    // Station local point lights move with the station root during tunnel treadmill scroll
+    // Station local point lights move with the station root during tunnel treadmill scroll (kept at 4 lights for 60+ FPS)
     this.scene.add(this.stationLightRig);
 
     const stationLights: Array<{
@@ -206,15 +227,12 @@ export class StationManager {
       decay: number;
     }> = [
       // Concourse main hall
-      { pos: [0, 7.8, -16.5], color: '#f5f9ff', intensity: 10.5, distance: 28, decay: 1.35 },
+      { pos: [0, 7.8, -16.5], color: '#f5f9ff', intensity: 11.0, distance: 32, decay: 1.3 },
       // Stairwell / mezzanine transition
-      { pos: [0.4, 7.65, -3.5], color: '#f5f9ff', intensity: 12.5, distance: 24, decay: 1.3 },
-      // Mid-stairwell & escalator fill
-      { pos: [0.4, 4.3, -1.2], color: '#f2f7ff', intensity: 9.2, distance: 19, decay: 1.35 },
-      // Platform north, center, and south zones
-      { pos: [0, 3.35, -24], color: '#eef4ff', intensity: 8.2, distance: 36, decay: 1.4 },
-      { pos: [0, 3.35, 5.5], color: '#f2f7ff', intensity: 8.8, distance: 32, decay: 1.38 },
-      { pos: [0, 3.35, 26], color: '#eef4ff', intensity: 8.2, distance: 36, decay: 1.4 },
+      { pos: [0.4, 6.2, -2.5], color: '#f4f8ff', intensity: 11.5, distance: 26, decay: 1.3 },
+      // Platform north & south zones
+      { pos: [0, 3.35, -20], color: '#eef4ff', intensity: 9.2, distance: 44, decay: 1.32 },
+      { pos: [0, 3.35, 20], color: '#eef4ff', intensity: 9.2, distance: 44, decay: 1.32 },
     ];
 
     for (const cfg of stationLights) {
@@ -222,17 +240,12 @@ export class StationManager {
       pt.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
       this.stationLightRig.add(pt);
       this.stationPointLights.push(pt);
+      this.stationLightBaseIntensities.push(cfg.intensity);
     }
   }
 
   private configureLightingForStructure(isViaduct: boolean): void {
-    this.scene.environment = isViaduct
-      ? (this.daylightEnvRenderTarget?.texture ?? this.envRenderTarget?.texture ?? null)
-      : (this.envRenderTarget?.texture ?? null);
-
     if (isViaduct) {
-      this.keyDirLight.color.copy(this.viaductKeyColor);
-      this.keyDirLight.position.set(28, 22, -16);
       this.keyDirLight.shadow.camera.near = 2;
       this.keyDirLight.shadow.camera.far = 92;
       this.keyDirLight.shadow.camera.left = -36;
@@ -241,43 +254,37 @@ export class StationManager {
       this.keyDirLight.shadow.camera.bottom = -38;
       this.keyDirLight.shadow.camera.updateProjectionMatrix();
 
-      // Reposition existing point lights for enclosed ground concourse (y=-5) + subtle sunlit viaduct canopy fill
+      // Reposition existing point lights for enclosed ground concourse (y=-5) + subtle shaded canopy fill
       const viaductPos: Array<[number, number, number, number]> = [
         [0, -1.9, -18.0, 9.5],
-        [0, -1.9, -11.0, 9.0],
-        [0, 2.2, -3.0, 3.0],
-        [0, 4.3, -24.0, 2.2],
-        [0, 4.3, 6.0, 2.2],
-        [0, 4.3, 26.0, 2.2],
+        [0, -1.9, -10.5, 8.8],
+        [0, 4.2, -20.0, 2.0],
+        [0, 4.2, 20.0, 2.0],
       ];
       for (let i = 0; i < this.stationPointLights.length && i < viaductPos.length; i++) {
         const [x, y, z, intensity] = viaductPos[i];
         this.stationPointLights[i].position.set(x, y, z);
-        this.stationPointLights[i].intensity = intensity;
+        this.stationLightBaseIntensities[i] = intensity;
       }
     } else {
-      this.keyDirLight.color.copy(this.undergroundKeyColor);
-      this.keyDirLight.position.set(4, 12, -10);
       this.keyDirLight.shadow.camera.near = 1;
-      this.keyDirLight.shadow.camera.far = 45;
-      this.keyDirLight.shadow.camera.left = -16;
-      this.keyDirLight.shadow.camera.right = 16;
-      this.keyDirLight.shadow.camera.top = 18;
-      this.keyDirLight.shadow.camera.bottom = -18;
+      this.keyDirLight.shadow.camera.far = 48;
+      this.keyDirLight.shadow.camera.left = -18;
+      this.keyDirLight.shadow.camera.right = 18;
+      this.keyDirLight.shadow.camera.top = 20;
+      this.keyDirLight.shadow.camera.bottom = -20;
       this.keyDirLight.shadow.camera.updateProjectionMatrix();
 
       const undergroundPos: Array<[number, number, number, number]> = [
-        [0, 7.8, -16.5, 10.5],
-        [0.4, 7.65, -3.5, 12.5],
-        [0.4, 4.3, -1.2, 9.2],
-        [0, 3.35, -24.0, 8.2],
-        [0, 3.35, 5.5, 8.8],
-        [0, 3.35, 26.0, 8.2],
+        [0, 7.8, -16.5, 11.0],
+        [0.4, 6.2, -2.5, 11.5],
+        [0, 3.35, -20.0, 9.2],
+        [0, 3.35, 20.0, 9.2],
       ];
       for (let i = 0; i < this.stationPointLights.length && i < undergroundPos.length; i++) {
         const [x, y, z, intensity] = undergroundPos[i];
         this.stationPointLights[i].position.set(x, y, z);
-        this.stationPointLights[i].intensity = intensity;
+        this.stationLightBaseIntensities[i] = intensity;
       }
     }
   }
@@ -288,6 +295,23 @@ export class StationManager {
 
   public getSignage(): SignageGenerator {
     return this.signage;
+  }
+
+  public getOutdoorFactor(): number {
+    return this.outdoorFactor;
+  }
+
+  /**
+   * Sets target outdoor daylight factor (0.0 = underground tunnel/station, 1.0 = open-air viaduct).
+   * Pass `instant = true` on discrete station loads/jumps so daylight never lingers across a jump.
+   */
+  public setTargetOutdoorFactor(target: number, instant = false): void {
+    const clamped = Math.max(0, Math.min(1, target));
+    this.targetOutdoorFactor = clamped;
+    if (instant) {
+      this.outdoorFactor = clamped;
+      this.applyAtmosphericLighting();
+    }
   }
 
   public onTurnstileScan(cb: () => void): () => void {
@@ -310,6 +334,7 @@ export class StationManager {
     const prevFoot = this.player.getFootPosition();
     const wasOnPlatform = mode === 'preserve' && Math.abs(prevFoot.y) < 2.5;
 
+    // Dispose and remove previous active station completely so ghost stations/meshes can never accumulate
     if (this.activeStation) {
       this.scene.remove(this.activeStation.root);
       this.activeStation.dispose();
@@ -346,6 +371,7 @@ export class StationManager {
     }
 
     const station = this.metroState.getCurrentStation();
+    const isViaduct = station.structureType === 'viaduct';
 
     this.activeStation = this.builder.buildStation(
       station,
@@ -359,11 +385,18 @@ export class StationManager {
     this.activeStation.root.position.z = 0;
     this.stationLightRig.position.z = 0;
     this.scene.add(this.activeStation.root);
-    this.configureLightingForStructure(station.structureType === 'viaduct');
+    this.configureLightingForStructure(isViaduct);
 
     if (mode === 'inTrain') {
+      // Mid-ride pre-swap happens while the train is still inside an underground tunnel (~255m out):
+      // NEVER snap outdoorFactor to 1 prematurely; keep current tunnel outdoorFactor synchronized!
+      this.activeStation.setOutdoorFactor(this.outdoorFactor);
+      this.applyAtmosphericLighting();
       return;
     }
+
+    // Direct station spawn/jump: snap outdoorFactor immediately to the loaded station's real structureType
+    this.setTargetOutdoorFactor(isViaduct ? 1 : 0, true);
 
     const concourseY = this.activeStation.concourseY;
     if (mode === 'initial') {
@@ -377,7 +410,7 @@ export class StationManager {
       let clampedZ = Math.max(-44, Math.min(44, prevFoot.z));
       // Avoid spawning inside the viaduct platform stairwell opening [-2..2] x [-8.6..2.2]
       if (
-        station.structureType === 'viaduct' &&
+        isViaduct &&
         Math.abs(clampedX) < 2.4 &&
         clampedZ > -9.0 &&
         clampedZ < 2.6
@@ -418,46 +451,82 @@ export class StationManager {
     const rootZ = this.getStationOffsetZ();
     this.stationLightRig.position.z = rootZ;
 
-    const isViaduct = this.activeStation?.structureType === 'viaduct';
-    const k = isViaduct
-      ? 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 132, 198)
-      : 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 58, 152);
-
-    if (isViaduct) {
-      if (this.scene.background instanceof THREE.Color) {
-        this.scene.background.copy(this.tunnelBgColor).lerp(this.viaductBgColor, k);
-      }
-      this.hemiLight.color.copy(this.undergroundHemiSky).lerp(this.viaductHemiSky, k);
-      this.hemiLight.groundColor.copy(this.undergroundHemiGround).lerp(this.viaductHemiGround, k);
-      this.hemiLight.intensity =
-        TUNNEL_HEMI_INTENSITY + k * (VIADUCT_HEMI_INTENSITY - TUNNEL_HEMI_INTENSITY);
-      this.keyDirLight.intensity = k * VIADUCT_KEY_INTENSITY;
-      this.scene.environmentIntensity =
-        TUNNEL_ENV_INTENSITY + k * (VIADUCT_ENV_INTENSITY - TUNNEL_ENV_INTENSITY);
-      if (this.scene.fog instanceof THREE.Fog) {
-        this.scene.fog.color.copy(this.tunnelBgColor).lerp(this.viaductFogColor, k);
-        this.scene.fog.near = 24 + k * (145 - 24);
-        this.scene.fog.far = 96 + k * (340 - 96);
-      }
+    // Smoothly interpolate outdoorFactor toward targetOutdoorFactor (strictly 0 inside underground tunnels/stations)
+    if (deltaTime > 0) {
+      const blend = 1 - Math.exp(-7 * deltaTime);
+      this.outdoorFactor += (this.targetOutdoorFactor - this.outdoorFactor) * blend;
     } else {
-      if (this.scene.background instanceof THREE.Color) {
-        this.scene.background.copy(this.tunnelBgColor);
-      }
-      this.hemiLight.color.copy(this.undergroundHemiSky);
-      this.hemiLight.groundColor.copy(this.undergroundHemiGround);
-      this.hemiLight.intensity =
-        TUNNEL_HEMI_INTENSITY + k * (STATION_HEMI_INTENSITY - TUNNEL_HEMI_INTENSITY);
-      this.keyDirLight.intensity = k * STATION_KEY_INTENSITY;
-      this.scene.environmentIntensity =
-        TUNNEL_ENV_INTENSITY + k * (STATION_ENV_INTENSITY - TUNNEL_ENV_INTENSITY);
-      if (this.scene.fog instanceof THREE.Fog) {
-        this.scene.fog.color.copy(this.tunnelBgColor);
-        this.scene.fog.near = 24 + k * (58 - 24);
-        this.scene.fog.far = 96 + k * (124 - 96);
-      }
+      this.outdoorFactor = this.targetOutdoorFactor;
+    }
+    if (this.outdoorFactor < 0.002 && this.targetOutdoorFactor === 0) {
+      this.outdoorFactor = 0;
+    } else if (this.outdoorFactor > 0.998 && this.targetOutdoorFactor === 1) {
+      this.outdoorFactor = 1;
     }
 
+    this.applyAtmosphericLighting();
     this.activeStation?.update(deltaTime, scaledDeltaTime, foot, simSeconds);
+  }
+
+  private applyAtmosphericLighting(): void {
+    const of = this.outdoorFactor;
+    const rootZ = this.getStationOffsetZ();
+    const stationProximity = 1 - THREE.MathUtils.smoothstep(Math.abs(rootZ), 52, 130);
+    const inTrain = this.metroState.playerZone === 'TRAIN';
+
+    // Strictly switch IBL environment map: underground tunnels/stations NEVER keep daylight sky IBL
+    const desiredEnv =
+      of > 0.35
+        ? (this.daylightEnvRenderTarget?.texture ?? this.envRenderTarget?.texture ?? null)
+        : (this.envRenderTarget?.texture ?? null);
+    if (this.scene.environment !== desiredEnv) {
+      this.scene.environment = desiredEnv;
+    }
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(this.tunnelBgColor).lerp(this.viaductBgColor, of);
+    }
+
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.copy(this.tunnelBgColor).lerp(this.viaductFogColor, of);
+      const undergroundNear = 24 + stationProximity * (58 - 24);
+      const undergroundFar = 96 + stationProximity * (124 - 96);
+      this.scene.fog.near = undergroundNear + of * (145 - undergroundNear);
+      this.scene.fog.far = undergroundFar + of * (340 - undergroundFar);
+    }
+
+    this.hemiLight.color.copy(this.undergroundHemiSky).lerp(this.viaductHemiSky, of);
+    this.hemiLight.groundColor.copy(this.undergroundHemiGround).lerp(this.viaductHemiGround, of);
+    const undergroundHemi =
+      TUNNEL_HEMI_INTENSITY + stationProximity * (STATION_HEMI_INTENSITY - TUNNEL_HEMI_INTENSITY);
+    const viaductHemi = inTrain ? VIADUCT_TRAIN_HEMI_INTENSITY : VIADUCT_HEMI_INTENSITY;
+    this.hemiLight.intensity = undergroundHemi * (1 - of) + viaductHemi * of;
+
+    // Strictly bind directional sunlight to outdoorFactor (attenuated inside train cabin to prevent roof-less glare)
+    this.keyDirLight.color.copy(this.undergroundKeyColor).lerp(this.viaductKeyColor, of);
+    this.keyDirLight.position.lerpVectors(this.undergroundKeyPos, this.viaductKeyPos, of);
+    const undergroundKey = stationProximity * STATION_KEY_INTENSITY;
+    const viaductKey = inTrain ? VIADUCT_TRAIN_KEY_INTENSITY : VIADUCT_KEY_INTENSITY;
+    this.keyDirLight.intensity = undergroundKey * (1 - of) + viaductKey * of;
+
+    const undergroundEnv =
+      TUNNEL_ENV_INTENSITY + stationProximity * (STATION_ENV_INTENSITY - TUNNEL_ENV_INTENSITY);
+    const viaductEnv = inTrain ? VIADUCT_TRAIN_ENV_INTENSITY : VIADUCT_ENV_INTENSITY;
+    this.scene.environmentIntensity = undergroundEnv * (1 - of) + viaductEnv * of;
+
+    // Scale station point lights smoothly to 0 deep in tunnels
+    for (let i = 0; i < this.stationPointLights.length; i++) {
+      this.stationPointLights[i].intensity =
+        (this.stationLightBaseIntensities[i] ?? 0) * stationProximity;
+    }
+
+    // Cap viaduct exposure cleanly to prevent daylight overexposure/washout
+    const viaductExposure = inTrain ? VIADUCT_TRAIN_EXPOSURE : VIADUCT_EXPOSURE;
+    this.renderer.toneMappingExposure =
+      UNDERGROUND_EXPOSURE * (1 - of) + viaductExposure * of;
+
+    // Sync viaduct sky dome & floor sunlight decals so daylight NEVER bleeds into tunnels
+    this.activeStation?.setOutdoorFactor(of);
   }
 
   public dispose(): void {
@@ -466,6 +535,7 @@ export class StationManager {
       this.activeStation.dispose();
       this.activeStation = null;
     }
+    this.builder.dispose();
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;
     this.daylightEnvRenderTarget?.dispose();

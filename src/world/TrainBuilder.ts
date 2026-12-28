@@ -33,6 +33,9 @@ export interface TrainRouteInfo {
   destination: TrainDestination;
   mode: 'next' | 'current';
   station: StationData;
+  currentStationIndex: number;
+  nextStationIndex: number | null;
+  blinkOn: boolean;
   isTerminal?: boolean;
 }
 
@@ -44,6 +47,8 @@ export interface BuiltTrain {
   isCollisionAttached(): boolean;
   setDirection(travelSign: 1 | -1, destination: TrainDestination): void;
   setRouteInfo(info: TrainRouteInfo): void;
+  updateScreens(elapsedSec: number): void;
+  setOutdoorFactor(outdoorFactor: number): void;
   setDoorWarning(level: number): void;
   setHeadlightIntensity(intensity: number): void;
   isPointInside(x: number, y: number, z: number): boolean;
@@ -302,7 +307,7 @@ function createTrainFloorTextures(): {
   cc.fillStyle = centerGrad;
   cc.fillRect(leftEdge, 0, rightEdge - leftEdge, size);
 
-  rc.fillStyle = '#6A6A6A'; // ~0.42 satin sheen down center aisle matching ref photo
+  rc.fillStyle = '#8A8A8A'; // ~0.54 satin sheen down center aisle without harsh viaduct glare
   rc.fillRect(leftEdge, 0, rightEdge - leftEdge, size);
 
   // Subtle welded vinyl seam lines between light center strip and darker side zones
@@ -326,7 +331,7 @@ function createTrainFloorTextures(): {
     const s = v > 0.85 ? 2 : 1;
     cc.fillStyle = v > 0.55 ? 'rgba(255,255,255,0.14)' : 'rgba(28,32,38,0.14)';
     cc.fillRect(x, y, s, s);
-    rc.fillStyle = v > 0.5 ? 'rgba(130,130,130,0.16)' : 'rgba(80,80,80,0.16)';
+    rc.fillStyle = v > 0.5 ? 'rgba(145,145,145,0.16)' : 'rgba(105,105,105,0.16)';
     rc.fillRect(x, y, s, s);
     bc.fillStyle = v > 0.5 ? 'rgba(175,175,175,0.22)' : 'rgba(95,95,95,0.22)';
     bc.fillRect(x, y, s, s);
@@ -362,8 +367,8 @@ function createTrainFloorTextures(): {
 }
 
 /**
- * Generates glossy brushed-metallic modular center ceiling panel textures
- * directly matching `refs/IMG_20261227_090137.jpg`.
+ * Generates satin brushed-metallic modular center ceiling panel textures
+ * directly matching `refs/IMG_20261227_090137.jpg` while avoiding specular bloom spikes.
  */
 function createMetallicCeilingTextures(): {
   map: THREE.CanvasTexture;
@@ -387,18 +392,18 @@ function createMetallicCeilingTextures(): {
   bmp.height = size;
   const bc = bmp.getContext('2d')!;
 
-  // High-gloss brushed aluminum ceiling panel base
+  // Satin brushed aluminum ceiling panel base
   const panelGrad = cc.createLinearGradient(0, 0, size, 0);
-  panelGrad.addColorStop(0, '#CBD2DC');
-  panelGrad.addColorStop(0.25, '#E2E7EE');
-  panelGrad.addColorStop(0.5, '#EDF1F6');
-  panelGrad.addColorStop(0.75, '#E0E5EC');
-  panelGrad.addColorStop(1, '#CBD2DC');
+  panelGrad.addColorStop(0, '#BCC4CE');
+  panelGrad.addColorStop(0.25, '#D2D8E0');
+  panelGrad.addColorStop(0.5, '#DCE1E8');
+  panelGrad.addColorStop(0.75, '#D0D6DE');
+  panelGrad.addColorStop(1, '#BCC4CE');
   cc.fillStyle = panelGrad;
   cc.fillRect(0, 0, size, size);
 
-  // Mirror-glossy brushed metallic finish (~0.15 roughness)
-  rc.fillStyle = '#262626';
+  // Satin brushed metallic finish (~0.36 roughness prevents harsh specular glare under viaduct sun)
+  rc.fillStyle = '#5C5C5C';
   rc.fillRect(0, 0, size, size);
   bc.fillStyle = '#D0D0D0';
   bc.fillRect(0, 0, size, size);
@@ -414,9 +419,9 @@ function createMetallicCeilingTextures(): {
     const y = Math.floor(rand() * size);
     const h = 30 + Math.floor(rand() * 140);
     const bright = rand() > 0.5;
-    cc.fillStyle = bright ? 'rgba(255,255,255,0.06)' : 'rgba(50,60,72,0.05)';
+    cc.fillStyle = bright ? 'rgba(255,255,255,0.05)' : 'rgba(50,60,72,0.05)';
     cc.fillRect(x, y, 2, h);
-    rc.fillStyle = bright ? 'rgba(24,24,24,0.18)' : 'rgba(62,62,62,0.18)';
+    rc.fillStyle = bright ? 'rgba(72,72,72,0.18)' : 'rgba(112,112,112,0.18)';
     rc.fillRect(x, y, 2, h);
   }
 
@@ -728,34 +733,34 @@ export class TrainBuilder {
     // =========================================================================
     const bodyWhiteMat = trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: '#F5F7FA',
-        roughness: 0.24,
-        metalness: 0.06,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 1.25,
+        color: '#EEF2F6',
+        roughness: 0.30,
+        metalness: 0.05,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.85,
       }),
     );
 
     const stripeMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: ROTEM_EXTERIOR_CYAN,
-        roughness: 0.24,
-        metalness: 0.06,
-        clearcoat: 0.72,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 1.18,
+        roughness: 0.28,
+        metalness: 0.05,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.90,
       }),
     );
 
     const blackMaskMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: '#0C0F14',
-        roughness: 0.16,
-        metalness: 0.14,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.09,
-        envMapIntensity: 1.38,
+        roughness: 0.20,
+        metalness: 0.12,
+        clearcoat: 0.78,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.05,
       }),
     );
 
@@ -763,12 +768,12 @@ export class TrainBuilder {
       new THREE.MeshPhysicalMaterial({
         color: '#18242E',
         transparent: true,
-        opacity: 0.28,
-        roughness: 0.04,
-        metalness: 0.06,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
-        envMapIntensity: 1.42,
+        opacity: 0.26,
+        roughness: 0.06,
+        metalness: 0.05,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 0.95,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -780,11 +785,11 @@ export class TrainBuilder {
         color: '#101C26',
         transparent: true,
         opacity: 0.16,
-        roughness: 0.03,
-        metalness: 0.05,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
-        envMapIntensity: 1.48,
+        roughness: 0.05,
+        metalness: 0.04,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 0.95,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -801,12 +806,12 @@ export class TrainBuilder {
         bumpScale: 0.008,
         color: '#FFFFFF',
         roughness: 1.0,
-        metalness: 0.05,
-        envMapIntensity: 1.15,
+        metalness: 0.04,
+        envMapIntensity: 0.65,
       }),
     );
 
-    // Glossy reflective brushed-metallic curved center ceiling spine
+    // Satin brushed-metallic curved center ceiling spine (calibrated to prevent viaduct specular bloom spikes)
     const ceilingTex = createMetallicCeilingTextures();
     textureDisposers.push(ceilingTex.dispose);
     const metallicCeilingMat = trackMat(
@@ -815,21 +820,21 @@ export class TrainBuilder {
         roughnessMap: ceilingTex.roughnessMap,
         bumpMap: ceilingTex.bumpMap,
         bumpScale: 0.006,
-        color: '#EAEFF5',
+        color: '#DCE2EA',
         roughness: 1.0,
-        metalness: 0.88,
-        clearcoat: 0.58,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 1.78,
+        metalness: 0.68,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.28,
+        envMapIntensity: 0.85,
       }),
     );
 
     const interiorWallMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#ECEFF4',
-        roughness: 0.48,
-        metalness: 0.05,
-        envMapIntensity: 0.9,
+        color: '#E6EAEF',
+        roughness: 0.56,
+        metalness: 0.04,
+        envMapIntensity: 0.58,
       }),
     );
 
@@ -844,19 +849,27 @@ export class TrainBuilder {
     const seatMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: ROTEM_SEAT_BLUE,
-        roughness: 0.36,
+        roughness: 0.42,
         metalness: 0.04,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.28,
-        envMapIntensity: 1.05,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.34,
+        envMapIntensity: 0.72,
       }),
     );
 
     const seatDividerMat = trackMat(
       new THREE.MeshStandardMaterial({
+        color: '#464D58',
+        roughness: 0.52,
+        metalness: 0.12,
+      }),
+    );
+
+    const seatBackTrimMat = trackMat(
+      new THREE.MeshStandardMaterial({
         color: ROTEM_SEAT_ACCENT,
-        roughness: 0.45,
-        metalness: 0.08,
+        roughness: 0.46,
+        metalness: 0.06,
       }),
     );
 
@@ -881,16 +894,16 @@ export class TrainBuilder {
         color: '#6C7582',
         roughness: 0.42,
         metalness: 0.78,
-        envMapIntensity: 1.2,
+        envMapIntensity: 0.95,
       }),
     );
 
     const stainlessMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: '#DDE3EC',
-        roughness: 0.18,
-        metalness: 0.94,
-        envMapIntensity: 1.48,
+        color: '#D4DBE4',
+        roughness: 0.24,
+        metalness: 0.88,
+        envMapIntensity: 1.0,
       }),
     );
 
@@ -906,8 +919,8 @@ export class TrainBuilder {
       new THREE.MeshStandardMaterial({
         color: '#FFFFFF',
         emissive: '#F5FAFF',
-        emissiveIntensity: 1.72,
-        roughness: 0.16,
+        emissiveIntensity: 1.24,
+        roughness: 0.22,
       }),
     );
 
@@ -940,17 +953,17 @@ export class TrainBuilder {
       new THREE.MeshPhysicalMaterial({
         color: '#C2DCEC',
         transparent: true,
-        opacity: 0.3,
-        roughness: 0.05,
+        opacity: 0.28,
+        roughness: 0.06,
         metalness: 0.04,
-        clearcoat: 0.9,
-        envMapIntensity: 1.35,
+        clearcoat: 0.75,
+        envMapIntensity: 0.9,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
     );
 
-    // Dynamic Train LCDs, Car-End LED Displays & Front Destination Sign
+    // 1. Shared Dynamic Above-Door Station Route Map (DRM) LCD (1 shared CanvasTexture for all 32 doors!)
     const trainLcd = this.signage.createTrainLcdScreen();
     textureDisposers.push(trainLcd.dispose);
     const lcdMat = trackMat(
@@ -958,8 +971,23 @@ export class TrainBuilder {
         map: trainLcd.texture,
         emissiveMap: trainLcd.texture,
         emissive: '#FFFFFF',
-        emissiveIntensity: 0.82,
-        roughness: 0.22,
+        emissiveIntensity: 0.72,
+        roughness: 0.24,
+        metalness: 0.04,
+      }),
+    );
+
+    // 2. Shared Overhead Angled Cove Info/Ad LCD Screen (1 shared CanvasTexture cycling every 8s!)
+    const coveInfo = this.signage.createTrainCoveInfoScreen();
+    textureDisposers.push(coveInfo.dispose);
+    const coveScreenMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: coveInfo.texture,
+        emissiveMap: coveInfo.texture,
+        emissive: '#FFFFFF',
+        emissiveIntensity: 0.68,
+        roughness: 0.26,
+        metalness: 0.04,
       }),
     );
 
@@ -988,9 +1016,9 @@ export class TrainBuilder {
         map: ibbTex,
         transparent: true,
         alphaTest: 0.08,
-        roughness: 0.2,
-        metalness: 0.92,
-        envMapIntensity: 1.5,
+        roughness: 0.22,
+        metalness: 0.88,
+        envMapIntensity: 1.1,
       }),
     );
 
@@ -1082,13 +1110,14 @@ export class TrainBuilder {
     const windowTrimParts: THREE.BufferGeometry[] = [];
     const seatParts: THREE.BufferGeometry[] = [];
     const seatDividerParts: THREE.BufferGeometry[] = [];
+    const seatBackTrimParts: THREE.BufferGeometry[] = [];
     const stainlessParts: THREE.BufferGeometry[] = [];
     const strapParts: THREE.BufferGeometry[] = [];
     const windScreenGlassParts: THREE.BufferGeometry[] = [];
     const ledStripParts: THREE.BufferGeometry[] = [];
     const doorIndParts: THREE.BufferGeometry[] = [];
-    const lcdParts: THREE.BufferGeometry[] = [];
-    const carEndLedParts: THREE.BufferGeometry[] = [];
+    const drmLcdParts: THREE.BufferGeometry[] = [];
+    const coveScreenParts: THREE.BufferGeometry[] = [];
 
     // Aerodynamic roof crown + rounded roof shoulders + streamlined roof HVAC pods
     bodyWhiteParts.push(boxPart(2.68, 0.28, CAR_BODY_LENGTH, 0, 2.60, 0));
@@ -1105,48 +1134,43 @@ export class TrainBuilder {
       blackBandParts.push(boxPart(1.98, 0.14, 0.45, 0, 2.82, hz + 1.92));
     }
 
-    // Car-end bulkheads framing open gangway (opening x in [-0.82, 0.82], y in [0.05, 2.04])
-    for (const endSign of [-1, 1]) {
-      const zEnd = endSign * (CAR_BODY_LENGTH / 2 - 0.045);
-      bodyWhiteParts.push(boxPart(0.64, 2.42, 0.09, -1.14, 1.26, zEnd));
-      bodyWhiteParts.push(boxPart(0.64, 2.42, 0.09, 1.14, 1.26, zEnd));
-      bodyWhiteParts.push(boxPart(1.66, 0.42, 0.09, 0, 2.24, zEnd));
+    // Continuous glowing white recessed ceiling LED light strips flanking curved metallic spine (x = ±0.70, y = 2.325)
+    ledStripParts.push(boxPart(0.10, 0.024, CAR_BODY_LENGTH - 0.16, -0.70, 2.325, 0));
+    ledStripParts.push(boxPart(0.10, 0.024, CAR_BODY_LENGTH - 0.16, 0.70, 2.325, 0));
 
-      // Clean white interior bulkhead cladding + brushed stainless gangway portal frame
-      const zIn = zEnd - endSign * 0.05;
-      interiorWallParts.push(boxPart(0.56, 2.28, 0.02, -1.12, 1.19, zIn));
-      interiorWallParts.push(boxPart(0.56, 2.28, 0.02, 1.12, 1.19, zIn));
-      stainlessParts.push(boxPart(0.05, 2.02, 0.06, -0.82, 1.06, zIn));
-      stainlessParts.push(boxPart(0.05, 2.02, 0.06, 0.82, 1.06, zIn));
-      stainlessParts.push(boxPart(1.70, 0.05, 0.06, 0, 2.04, zIn));
+    // Angled overhead ceiling cove geometry: slopes from (x=±1.375, y=1.94) up to (x=±0.76, y=2.33)
+    // Placed strictly over solidZSegments (window bays) so it NEVER slices through the vertical above-door DRM LCD headers!
+    const coveDx = 1.375 - 0.76; // 0.615
+    const coveDy = 2.33 - 1.94; // 0.39
+    const coveLen = Math.hypot(coveDx, coveDy); // 0.7282
+    const coveAngle = Math.atan2(coveDy, coveDx); // 0.5651 rad (~32.4 deg)
+    const coveMidX = (1.375 + 0.76) / 2; // 1.0675
+    const coveMidY = (1.94 + 2.33) / 2; // 2.135
+    const coveNormMag = coveLen;
+    const coveNxMag = coveDy / coveNormMag; // 0.5356 (inward along -sx)
+    const coveNy = -coveDx / coveNormMag; // -0.8445 (downward into cabin)
 
-      // Overhead car-end illuminated LED status display centered above gangway arch
-      const zDisp = zIn - endSign * 0.04;
-      windowTrimParts.push(boxPart(0.86, 0.18, 0.05, 0, 2.16, zDisp));
-      const ledPlane = new THREE.PlaneGeometry(0.78, 0.13);
-      if (endSign > 0) ledPlane.rotateY(Math.PI);
-      ledPlane.translate(0, 2.16, zDisp - endSign * 0.03);
-      carEndLedParts.push(ledPlane);
-    }
-
-    // Continuous glowing white recessed ceiling LED light strips flanking curved metallic spine
-    ledStripParts.push(boxPart(0.11, 0.025, CAR_BODY_LENGTH - 0.3, -0.58, 2.27, 0));
-    ledStripParts.push(boxPart(0.11, 0.025, CAR_BODY_LENGTH - 0.3, 0.58, 2.27, 0));
-
-    // Angled overhead ceiling coves sloping smoothly from LED strips (x=±0.63, y=2.27) to walls (x=±1.38, y=1.94)
-    const coveLen = Math.hypot(0.75, 0.33);
-    const coveAngle = Math.atan2(0.33, 0.75); // ~23.7 deg
     for (const sx of [-1, 1]) {
-      interiorWallParts.push(
-        boxPart(coveLen, 0.035, CAR_BODY_LENGTH - 0.1, sx * 1.005, 2.105, 0, 0, 0, -sx * coveAngle),
-      );
-      // Crisp satin aluminum trim bead framing the LED strip channel
-      stainlessParts.push(boxPart(0.028, 0.025, CAR_BODY_LENGTH - 0.2, sx * 0.52, 2.275, 0));
-      stainlessParts.push(boxPart(0.028, 0.025, CAR_BODY_LENGTH - 0.2, sx * 0.64, 2.265, 0));
-    }
+      // Crisp satin aluminum trim beads framing the LED strip channel
+      stainlessParts.push(boxPart(0.024, 0.024, CAR_BODY_LENGTH - 0.12, sx * 0.642, 2.33, 0));
+      stainlessParts.push(boxPart(0.024, 0.024, CAR_BODY_LENGTH - 0.12, sx * 0.758, 2.33, 0));
 
-    // Mirrored side exterior livery & interior fittings (±X)
-    for (const sx of [-1, 1]) {
+      // Angled white ceiling cove segments over window bays ONLY (cleanly clears door DRM headers)
+      for (const [z1, z2] of solidZSegments) {
+        const len = z2 - z1;
+        const midZ = (z1 + z2) / 2;
+        interiorWallParts.push(
+          boxPart(coveLen, 0.032, len, sx * coveMidX, coveMidY, midZ, 0, 0, -sx * coveAngle),
+        );
+      }
+
+      // Vertical end-cheek transition triangles closing cove-to-door-header step neatly
+      const cheekShape = new THREE.Shape();
+      cheekShape.moveTo(sx * 0.76, 2.33);
+      cheekShape.lineTo(sx * 1.375, 2.33);
+      cheekShape.lineTo(sx * 1.375, 1.94);
+      cheekShape.closePath();
+
       const wallX = sx * 1.425;
       const extFaceX = sx * 1.472;
       const intWallX = sx * 1.375;
@@ -1161,13 +1185,12 @@ export class TrainBuilder {
         bodyWhiteParts.push(boxPart(0.09, 0.54, len, wallX, 2.19, midZ));
 
         // Glossy dark lower skirt band (y = -0.35..0.08) + crisp white pinstripe (0.08..0.22)
-        blackBandParts.push(boxPart(0.018, 0.44, len, extFaceX, -0.14, midZ));
+        blackBandParts.push(boxPart(0.016, 0.44, len, extFaceX, -0.14, midZ));
         // Bold Hyundai Rotem turquoise/cyan side livery stripe (y = 0.22..0.78)
         stripeParts.push(boxPart(0.016, 0.56, len, extFaceX, 0.50, midZ));
 
-        // Clean white interior lower wall trim + recessed stainless under-seat kick panel
+        // Clean white interior lower wall trim (inner face at x = sx * 1.365)
         interiorWallParts.push(boxPart(0.02, 0.90, len, intWallX, 0.50, midZ));
-        interiorWallParts.push(boxPart(0.02, 0.44, len, intWallX, 2.12, midZ));
       }
 
       // Window band piers (y = 0.95..1.92): glossy black exterior band + white interior trim
@@ -1175,70 +1198,95 @@ export class TrainBuilder {
         const bay = WINDOW_BAYS_Z.find(([bz1, bz2]) => bz1 >= z1 - 0.05 && bz2 <= z2 + 0.05);
         if (!bay) {
           bodyWhiteParts.push(boxPart(0.08, 0.97, z2 - z1, wallX, 1.435, (z1 + z2) / 2));
-          blackBandParts.push(boxPart(0.018, 0.97, z2 - z1, extFaceX, 1.435, (z1 + z2) / 2));
+          blackBandParts.push(boxPart(0.016, 0.97, z2 - z1, extFaceX, 1.435, (z1 + z2) / 2));
           interiorWallParts.push(boxPart(0.02, 0.97, z2 - z1, intWallX, 1.435, (z1 + z2) / 2));
         } else {
           const leftPier = bay[0] - z1;
           if (leftPier > 0.02) {
             const lz = z1 + leftPier / 2;
             bodyWhiteParts.push(boxPart(0.08, 0.97, leftPier, wallX, 1.435, lz));
-            blackBandParts.push(boxPart(0.018, 0.97, leftPier, extFaceX, 1.435, lz));
+            blackBandParts.push(boxPart(0.016, 0.97, leftPier, extFaceX, 1.435, lz));
             interiorWallParts.push(boxPart(0.02, 0.97, leftPier, intWallX, 1.435, lz));
           }
           const rightPier = z2 - bay[1];
           if (rightPier > 0.02) {
             const rz = bay[1] + rightPier / 2;
             bodyWhiteParts.push(boxPart(0.08, 0.97, rightPier, wallX, 1.435, rz));
-            blackBandParts.push(boxPart(0.018, 0.97, rightPier, extFaceX, 1.435, rz));
+            blackBandParts.push(boxPart(0.016, 0.97, rightPier, extFaceX, 1.435, rz));
             interiorWallParts.push(boxPart(0.02, 0.97, rightPier, intWallX, 1.435, rz));
           }
         }
       }
 
-      // Door headers, brushed metal threshold plates, LCD route strips, glass wind-screens & angled stanchions
+      // Door headers, wide recessed Dynamic Route Map (DRM) LCDs, glass wind-screens & angled stanchions
       for (const dOff of DOOR_OFFSETS_IN_CAR) {
-        bodyWhiteParts.push(boxPart(0.09, 0.46, TRAIN_DOOR_WIDTH, wallX, 2.23, dOff));
-        interiorWallParts.push(boxPart(0.03, 0.44, TRAIN_DOOR_WIDTH + 0.06, intWallX, 2.18, dOff));
+        bodyWhiteParts.push(boxPart(0.09, 0.48, TRAIN_DOOR_WIDTH, wallX, 2.22, dOff));
+        // Clean vertical white interior door header bulkhead (y = 1.95..2.34) + top soffit sealing to LED strip
+        interiorWallParts.push(boxPart(0.028, 0.39, TRAIN_DOOR_WIDTH + 0.04, sx * 1.368, 2.145, dOff));
+        interiorWallParts.push(boxPart(0.62, 0.032, TRAIN_DOOR_WIDTH + 0.04, sx * 1.07, 2.33, dOff));
+
+        // Side transition cheeks closing cove steps cleanly at both edges of each doorway header
+        for (const edgeSign of [-1, 1]) {
+          const cheekGeo = new THREE.ExtrudeGeometry(cheekShape, {
+            depth: 0.022,
+            bevelEnabled: false,
+          });
+          cheekGeo.translate(0, 0, dOff + edgeSign * (TRAIN_DOOR_WIDTH / 2) - 0.011);
+          interiorWallParts.push(cheekGeo);
+        }
+
         // Dark anodized door jamb frame
-        windowTrimParts.push(boxPart(0.04, 1.96, 0.04, wallX, 1.03, dOff - TRAIN_DOOR_WIDTH / 2));
-        windowTrimParts.push(boxPart(0.04, 1.96, 0.04, wallX, 1.03, dOff + TRAIN_DOOR_WIDTH / 2));
-        // Brushed stainless doorway floor threshold plate
-        stainlessParts.push(boxPart(0.24, 0.012, TRAIN_DOOR_WIDTH, sx * 1.28, 0.056, dOff));
+        windowTrimParts.push(boxPart(0.04, 1.95, 0.04, wallX, 1.025, dOff - TRAIN_DOOR_WIDTH / 2));
+        windowTrimParts.push(boxPart(0.04, 1.95, 0.04, wallX, 1.025, dOff + TRAIN_DOOR_WIDTH / 2));
+        // Brushed stainless doorway floor threshold plate (cleanly +0.012m above floor y=0.05)
+        stainlessParts.push(boxPart(0.24, 0.012, TRAIN_DOOR_WIDTH, sx * 1.25, 0.056, dOff));
 
-        // Door-closing amber warning indicators (interior + exterior)
-        doorIndParts.push(boxPart(0.03, 0.04, 0.42, sx * 1.34, 2.02, dOff));
-        doorIndParts.push(boxPart(0.03, 0.04, 0.42, sx * 1.49, 2.04, dOff));
+        // Door-closing amber warning indicators (interior neatly below DRM bezel at y=1.985 + exterior)
+        doorIndParts.push(boxPart(0.026, 0.032, 0.42, sx * 1.34, 1.985, dOff));
+        doorIndParts.push(boxPart(0.026, 0.04, 0.42, sx * 1.488, 2.04, dOff));
 
-        // Inward-facing above-door dynamic LCD route strip (1.02 x 0.16)
-        windowTrimParts.push(boxPart(0.03, 0.19, 1.08, sx * 1.355, 2.16, dOff));
-        const lcdPlane = new THREE.PlaneGeometry(1.02, 0.16);
-        lcdPlane.rotateY(sx > 0 ? -Math.PI / 2 : Math.PI / 2);
-        lcdPlane.translate(sx * 1.336, 2.16, dOff);
-        lcdParts.push(lcdPlane);
+        // Wide Recessed Above-Door Dynamic Route Map (DRM) LCD (1.32m x 0.26m, 1536:304 aspect)
+        // Bezel outer face at sx*1.328; LCD face at sx*1.310 (+0.018m clearance -> ZERO Z-fighting!)
+        windowTrimParts.push(boxPart(0.028, 0.285, 1.38, sx * 1.342, 2.165, dOff));
+        const drmPlane = new THREE.PlaneGeometry(1.32, 0.26);
+        drmPlane.rotateY(sx > 0 ? -Math.PI / 2 : Math.PI / 2);
+        drmPlane.translate(sx * 1.310, 2.165, dOff);
+        drmLcdParts.push(drmPlane);
 
-        // Doorway flanking angled stainless stanchion poles + clear glass wind-screen dividers
+        // Doorway flanking angled stainless stanchion poles + flush trapezoidal clear glass wind-screens
         for (const pSide of [-1, 1]) {
           const pz = dOff + pSide * 0.78;
-          // Slightly angled vertical brushed stainless grab pole (matches refs/IMG_20261227_090137.jpg!)
+          // Angled brushed stainless grab pole from floor (sx*0.97, 0.05) up into ceiling trim (sx*0.77, 2.33)
           stainlessParts.push(
-            poleBetween(sx * 0.98, 0.05, pz, sx * 0.77, 2.25, pz, 0.019, 10),
+            poleBetween(sx * 0.97, 0.05, pz, sx * 0.77, 2.33, pz, 0.019, 10),
           );
-          // Lower horizontal stainless bar connecting stanchion into wall under wind-screen
+          // Exact X of angled pole at bottom (y=0.82) & top (y=1.78) of wind-screen
+          const poleXBot = 0.97 + ((0.82 - 0.05) / (2.33 - 0.05)) * (0.77 - 0.97); // 0.9025
+          const poleXTop = 0.97 + ((1.78 - 0.05) / (2.33 - 0.05)) * (0.77 - 0.97); // 0.8182
+          // Lower & upper horizontal stainless bars clamping wind-screen glass cleanly between pole and wall
           stainlessParts.push(
-            poleBetween(sx * 0.96, 0.82, pz, sx * 1.36, 0.82, pz, 0.015, 8),
+            poleBetween(sx * poleXBot, 0.82, pz, sx * 1.36, 0.82, pz, 0.015, 8),
           );
-          // Upper return bracket clamping wind-screen glass to window pier
           stainlessParts.push(
-            poleBetween(sx * 0.83, 1.78, pz, sx * 1.36, 1.78, pz, 0.015, 8),
+            poleBetween(sx * poleXTop, 1.78, pz, sx * 1.36, 1.78, pz, 0.015, 8),
           );
-          // Clear tempered glass wind-screen partition beside every doorway
-          windScreenGlassParts.push(
-            boxPart(0.42, 0.92, 0.016, sx * 1.13, 1.30, pz),
-          );
+          // Custom trapezoidal tempered glass wind-screen fitting 100% flush with angled pole & wall (ZERO air gap!)
+          const wsShape = new THREE.Shape();
+          wsShape.moveTo(sx * (poleXBot + 0.015), 0.835);
+          wsShape.lineTo(sx * 1.352, 0.835);
+          wsShape.lineTo(sx * 1.352, 1.765);
+          wsShape.lineTo(sx * (poleXTop + 0.015), 1.765);
+          wsShape.closePath();
+          const wsGeo = new THREE.ExtrudeGeometry(wsShape, {
+            depth: 0.014,
+            bevelEnabled: false,
+          });
+          wsGeo.translate(0, 0, pz - 0.007);
+          windScreenGlassParts.push(wsGeo);
         }
       }
 
-      // Panoramic dark-framed windows, cantilevered bright turquoise benches & angled overhead cove LCDs
+      // Panoramic dark-framed windows, cantilevered bright turquoise benches & overhead angled cove info LCDs
       for (let bIdx = 0; bIdx < WINDOW_BAYS_Z.length; bIdx++) {
         const [bz1, bz2] = WINDOW_BAYS_Z[bIdx];
         const bayLen = bz2 - bz1;
@@ -1248,27 +1296,31 @@ export class TrainBuilder {
         windowGlassParts.push(
           boxPart(0.02, 0.93, Math.max(0.2, bayLen - 0.04), wallX, 1.435, bayMid),
         );
-        windowTrimParts.push(boxPart(0.07, 0.035, bayLen + 0.04, wallX, 0.955, bayMid));
-        windowTrimParts.push(boxPart(0.07, 0.035, bayLen + 0.04, wallX, 1.915, bayMid));
-        windowTrimParts.push(boxPart(0.07, 0.96, 0.035, wallX, 1.435, bz1));
-        windowTrimParts.push(boxPart(0.07, 0.96, 0.035, wallX, 1.435, bz2));
+        windowTrimParts.push(boxPart(0.068, 0.035, bayLen + 0.04, wallX, 0.955, bayMid));
+        windowTrimParts.push(boxPart(0.068, 0.035, bayLen + 0.04, wallX, 1.915, bayMid));
+        windowTrimParts.push(boxPart(0.068, 0.96, 0.035, wallX, 1.435, bz1));
+        windowTrimParts.push(boxPart(0.068, 0.96, 0.035, wallX, 1.435, bz2));
 
-        // Cantilevered bright turquoise-blue longitudinal bench (open under-seat clearance!)
-        const benchLen = Math.max(0.45, bayLen - 0.08);
-        // Contoured ergonomic seat pan (y = 0.37..0.44, open underneath to y = 0.05!)
-        seatParts.push(boxPart(0.44, 0.075, benchLen, sx * 1.14, 0.415, bayMid));
+        // Cantilevered bright turquoise-blue longitudinal bench (strictly wall-clear at x <= 1.355!)
+        const benchLen = Math.max(0.45, bayLen - 0.12);
+        // Contoured ergonomic seat pan (x in [0.92, 1.35], y in [0.377, 0.452], open underneath!)
+        seatParts.push(boxPart(0.43, 0.075, benchLen, sx * 1.135, 0.415, bayMid));
         // Rounded front thigh bolster lip
         seatParts.push(
-          cylPart(0.038, 0.038, benchLen, 10, sx * 0.935, 0.415, bayMid, Math.PI / 2),
+          cylPart(0.038, 0.038, benchLen, 10, sx * 0.93, 0.415, bayMid, Math.PI / 2),
         );
-        // Gently reclined sculpted backrest (y = 0.45..0.90)
+        // Gently reclined sculpted backrest (max outer x = 1.352 < 1.365 wall -> ZERO wall clipping!)
         seatParts.push(
-          boxPart(0.065, 0.47, benchLen, sx * 1.325, 0.675, bayMid, 0, 0, sx * 0.10),
+          boxPart(0.055, 0.45, benchLen, sx * 1.305, 0.675, bayMid, 0, 0, sx * 0.09),
         );
-        // Sculpted turquoise-blue end-cheek side shrouds wrapping bench ends (visible in ref photo!)
+        // Curved ergonomic dark-gray upper backrest shoulder molding (matching refs/IMG_20261227_090137.jpg)
+        seatDividerParts.push(
+          cylPart(0.028, 0.028, benchLen, 8, sx * 1.326, 0.90, bayMid, Math.PI / 2),
+        );
+        // Sculpted end-cheek side shrouds placed cleanly OUTSIDE seat pan Z ends (ZERO coplanar Z-fighting!)
         for (const endSign of [-1, 1]) {
-          seatParts.push(
-            boxPart(0.45, 0.44, 0.045, sx * 1.145, 0.56, bayMid + endSign * (benchLen / 2 - 0.022)),
+          seatBackTrimParts.push(
+            boxPart(0.44, 0.48, 0.038, sx * 1.135, 0.60, bayMid + endSign * (benchLen / 2 + 0.02)),
           );
         }
         // Subtle recessed wall-mounted dark steel cantilever brackets (visible under open seat!)
@@ -1277,41 +1329,61 @@ export class TrainBuilder {
           const bOff =
             -benchLen * 0.4 + (bracketCount > 1 ? (bi / (bracketCount - 1)) * benchLen * 0.8 : 0);
           windowTrimParts.push(
-            boxPart(0.32, 0.06, 0.04, sx * 1.20, 0.34, bayMid + bOff),
+            boxPart(0.32, 0.055, 0.04, sx * 1.19, 0.34, bayMid + bOff),
           );
           windowTrimParts.push(
-            boxPart(0.05, 0.24, 0.05, sx * 1.34, 0.24, bayMid + bOff),
+            boxPart(0.045, 0.24, 0.045, sx * 1.335, 0.24, bayMid + bOff),
           );
         }
-        // Molded seat-position contour dividers (every ~0.52m along bench)
+        // Molded seat-position contour dividers (proud of pan & backrest by +0.016m -> ZERO Z-fighting!)
         const seatSlots = Math.max(2, Math.round(benchLen / 0.54));
         for (let si = 1; si < seatSlots; si++) {
           const dzDiv = bayMid - benchLen / 2 + (si / seatSlots) * benchLen;
-          seatDividerParts.push(boxPart(0.43, 0.015, 0.018, sx * 1.14, 0.454, dzDiv));
+          seatDividerParts.push(boxPart(0.41, 0.016, 0.018, sx * 1.135, 0.461, dzDiv));
           seatDividerParts.push(
-            boxPart(0.02, 0.45, 0.018, sx * 1.29, 0.675, dzDiv, 0, 0, sx * 0.10),
+            boxPart(0.018, 0.42, 0.018, sx * 1.268, 0.675, dzDiv, 0, 0, sx * 0.09),
           );
         }
 
-        // Angled overhead cove passenger LCD monitors above main window bays (matching refs/IMG_20261227_090137.jpg!)
+        // Overhead Angled Cove Digital Info/Ad LCD Screens above main turquoise benches (bays 1 & 3)
+        // Mounted cleanly flush onto the angled white ceiling cove with exact normal offset (+0.017m screen clearance!)
         if (bIdx === 1 || bIdx === 3) {
-          const monitorX = sx * 0.96;
-          const monitorY = 2.09;
-          const tiltZ = -sx * 0.62; // ~35 deg downward toward passengers
+          const screenTiltZ = sx * (Math.PI / 2 - coveAngle);
+          const nx = -sx * coveNxMag;
+          const ny = coveNy;
+          // Dark anodized recessed rectangular frame housing (back sits cleanly against cove inner face +0.016m)
+          const bezelOffset = 0.036;
           windowTrimParts.push(
-            boxPart(0.05, 0.28, 0.72, monitorX + sx * 0.02, monitorY + 0.01, bayMid, 0, 0, tiltZ),
+            boxPart(
+              0.036,
+              0.42,
+              0.72,
+              sx * coveMidX + nx * bezelOffset,
+              coveMidY + ny * bezelOffset,
+              bayMid,
+              0,
+              0,
+              screenTiltZ,
+            ),
           );
-          const coveLcd = new THREE.PlaneGeometry(0.64, 0.22);
+          // 16:9 digital info/ad LCD plane (+0.018m clear in front of bezel front face -> ZERO Z-fighting!)
+          const screenOffset = 0.072;
+          const coveLcd = new THREE.PlaneGeometry(0.66, 0.37);
           coveLcd.rotateY(sx > 0 ? -Math.PI / 2 : Math.PI / 2);
-          coveLcd.rotateZ(tiltZ);
-          coveLcd.translate(monitorX - sx * 0.012, monitorY - 0.012, bayMid);
-          lcdParts.push(coveLcd);
+          coveLcd.rotateZ(screenTiltZ);
+          coveLcd.translate(
+            sx * coveMidX + nx * screenOffset,
+            coveMidY + ny * screenOffset,
+            bayMid,
+          );
+          coveScreenParts.push(coveLcd);
         }
 
         // Mid-bay angled stainless vertical stanchion pole on the 3 main long window bays
+        // Anchored cleanly to floor right in front of seat thigh bolster (x=0.885 -> ZERO seat clipping!)
         if (bIdx >= 1 && bIdx <= 3) {
           stainlessParts.push(
-            poleBetween(sx * 0.94, 0.42, bayMid, sx * 0.76, 2.25, bayMid, 0.018, 10),
+            poleBetween(sx * 0.885, 0.05, bayMid, sx * 0.77, 2.33, bayMid, 0.018, 10),
           );
         }
       }
@@ -1320,16 +1392,14 @@ export class TrainBuilder {
       stainlessParts.push(
         cylPart(0.018, 0.018, CAR_BODY_LENGTH - 0.3, 10, sx * 0.77, 1.94, 0, Math.PI / 2),
       );
-      // Overhead handrail ceiling hanger brackets every 2.5m
+      // Overhead handrail ceiling hanger brackets connecting cleanly up to ceiling trim (y = 2.33)
       for (let hz = -9.5; hz <= 9.5; hz += 2.5) {
-        stainlessParts.push(poleBetween(sx * 0.77, 1.94, hz, sx * 0.76, 2.24, hz, 0.013, 6));
+        stainlessParts.push(poleBetween(sx * 0.77, 1.94, hz, sx * 0.76, 2.33, hz, 0.013, 6));
       }
       // Sculpted dark-gray hanging hand straps + ergonomic D-loop handles every 0.56m
       for (let hz = -9.4; hz <= 9.4; hz += 0.56) {
-        // Strap collar + flexible vertical webbing strip
         strapParts.push(boxPart(0.028, 0.035, 0.032, sx * 0.77, 1.93, hz));
         strapParts.push(boxPart(0.008, 0.18, 0.026, sx * 0.77, 1.83, hz));
-        // Rounded ergonomic grip loop (top bridge + side arms + bottom padded grip bar)
         strapParts.push(boxPart(0.016, 0.018, 0.095, sx * 0.77, 1.735, hz));
         strapParts.push(boxPart(0.016, 0.10, 0.016, sx * 0.77, 1.685, hz - 0.044));
         strapParts.push(boxPart(0.016, 0.10, 0.016, sx * 0.77, 1.685, hz + 0.044));
@@ -1348,11 +1418,9 @@ export class TrainBuilder {
           bogieParts.push(
             cylPart(0.42, 0.42, 0.13, 14, wx, -0.47, bz + wz, 0, 0, Math.PI / 2),
           );
-          // Wheel hub & axle box
           bogieParts.push(boxPart(0.24, 0.24, 0.26, wx * 1.48, -0.47, bz + wz));
         }
       }
-      // Axles connecting left/right wheels
       bogieParts.push(cylPart(0.08, 0.08, 1.56, 8, 0, -0.47, bz - 1.05, 0, 0, Math.PI / 2));
       bogieParts.push(cylPart(0.08, 0.08, 1.56, 8, 0, -0.47, bz + 1.05, 0, 0, Math.PI / 2));
     }
@@ -1361,9 +1429,9 @@ export class TrainBuilder {
     const carFloorGeo = trackGeo(new THREE.BoxGeometry(2.74, 0.2, CAR_BODY_LENGTH));
     carFloorGeo.translate(0, -0.05, 0);
 
-    // Glossy brushed-metallic curved center ceiling spine running full car length
+    // Satin brushed-metallic curved center ceiling spine running full car length (yEdge=2.33, yCrown=2.40)
     const ceilingSpineGeo = trackGeo(
-      buildCurvedCeilingSpine(CAR_BODY_LENGTH - 0.08, 0.52, 2.275, 2.345, 10),
+      buildCurvedCeilingSpine(CAR_BODY_LENGTH - 0.08, 0.64, 2.33, 2.40, 10),
     );
 
     addCarInstanced(trackGeo(mergeAndDispose(bodyWhiteParts)), bodyWhiteMat);
@@ -1381,19 +1449,25 @@ export class TrainBuilder {
     addCarInstanced(trackGeo(mergeAndDispose(bogieParts)), bogieMat);
     addCarInstanced(trackGeo(mergeAndDispose(seatParts)), seatMat);
     addCarInstanced(trackGeo(mergeAndDispose(seatDividerParts)), seatDividerMat);
+    addCarInstanced(trackGeo(mergeAndDispose(seatBackTrimParts)), seatBackTrimMat);
     addCarInstanced(trackGeo(mergeAndDispose(stainlessParts)), stainlessMat);
     addCarInstanced(trackGeo(mergeAndDispose(strapParts)), strapMat);
     addCarInstanced(trackGeo(mergeAndDispose(windScreenGlassParts)), handrailGlassMat);
     addCarInstanced(trackGeo(mergeAndDispose(ledStripParts)), ledStripMat);
     addCarInstanced(trackGeo(mergeAndDispose(doorIndParts)), doorIndicatorMat);
-    addCarInstanced(trackGeo(mergeAndDispose(lcdParts)), lcdMat);
-    addCarInstanced(trackGeo(mergeAndDispose(carEndLedParts)), carEndLedMat);
+    addCarInstanced(trackGeo(mergeAndDispose(drmLcdParts)), lcdMat);
+    addCarInstanced(trackGeo(mergeAndDispose(coveScreenParts)), coveScreenMat);
 
     // =========================================================================
-    // 2. FLEXIBLE ACCORDION OPEN-GANGWAY BELLOWS (instanced x3 at GANGWAY_CENTERS_Z)
+    // 2. FLEXIBLE ACCORDION OPEN-GANGWAY BELLOWS & INTER-CAR BULKHEADS
+    //    Instanced x3 strictly at GANGWAY_CENTERS_Z (never obstructing front/rear panoramic noses!)
     // =========================================================================
     const gangwayBellowsParts: THREE.BufferGeometry[] = [];
     const gangwayMetalParts: THREE.BufferGeometry[] = [];
+    const gangwayWhiteParts: THREE.BufferGeometry[] = [];
+    const gangwayIntWallParts: THREE.BufferGeometry[] = [];
+    const gangwayTrimParts: THREE.BufferGeometry[] = [];
+    const gangwayLedParts: THREE.BufferGeometry[] = [];
 
     // 7 pleated dark rubber accordion folds bridging the 1.0m inter-car gap
     for (let r = 0; r < 7; r++) {
@@ -1404,36 +1478,60 @@ export class TrainBuilder {
       gangwayBellowsParts.push(boxPart(sideW, 2.08, 0.09, 0.98 + pleatOut * 0.5, 1.09, rz));
       gangwayBellowsParts.push(boxPart(2.26 + pleatOut * 2, 0.24, 0.09, 0, 2.22 + pleatOut * 0.3, rz));
     }
+
+    // Inter-car end bulkheads framing both ends of each gangway (z = ±0.545 in gangway-local space)
+    for (const faceSign of [-1, 1]) {
+      const zBulk = faceSign * 0.545;
+      gangwayWhiteParts.push(boxPart(0.64, 2.40, 0.09, -1.14, 1.25, zBulk));
+      gangwayWhiteParts.push(boxPart(0.64, 2.40, 0.09, 1.14, 1.25, zBulk));
+      gangwayWhiteParts.push(boxPart(1.66, 0.42, 0.09, 0, 2.24, zBulk));
+
+      // Cabin-facing interior cladding + brushed stainless gangway portal frame
+      const zFace = zBulk + faceSign * 0.055;
+      gangwayIntWallParts.push(boxPart(0.56, 2.28, 0.02, -1.12, 1.19, zFace));
+      gangwayIntWallParts.push(boxPart(0.56, 2.28, 0.02, 1.12, 1.19, zFace));
+      gangwayMetalParts.push(boxPart(0.05, 2.02, 0.06, -0.82, 1.06, zFace));
+      gangwayMetalParts.push(boxPart(0.05, 2.02, 0.06, 0.82, 1.06, zFace));
+      gangwayMetalParts.push(boxPart(1.70, 0.05, 0.06, 0, 2.04, zFace));
+
+      // Overhead car-end illuminated green/amber LED dot-matrix display facing into each adjacent car
+      const zDisp = zFace + faceSign * 0.04;
+      gangwayTrimParts.push(boxPart(0.86, 0.18, 0.045, 0, 2.18, zDisp));
+      const ledPlane = new THREE.PlaneGeometry(0.78, 0.13);
+      if (faceSign < 0) ledPlane.rotateY(Math.PI);
+      ledPlane.translate(0, 2.18, zDisp + faceSign * 0.04); // +0.0175m clear of bezel -> ZERO Z-fighting
+      gangwayLedParts.push(ledPlane);
+    }
+
     // Smooth metallic articulating turntable bridge floor plate + side grab bars
     gangwayMetalParts.push(boxPart(1.68, 0.036, 1.04, 0, 0.035, 0));
-    gangwayMetalParts.push(cylPart(0.56, 0.56, 0.012, 20, 0, 0.052, 0));
+    gangwayMetalParts.push(cylPart(0.56, 0.56, 0.012, 20, 0, 0.058, 0));
     for (const sx of [-1, 1]) {
       gangwayMetalParts.push(
         cylPart(0.016, 0.016, 0.85, 8, sx * 0.82, 1.25, 0, Math.PI / 2),
       );
     }
 
-    const gangwayBellowsInst = new THREE.InstancedMesh(
-      trackGeo(mergeAndDispose(gangwayBellowsParts)),
-      gangwayMat,
-      GANGWAY_CENTERS_Z.length,
-    );
-    const gangwayMetalInst = new THREE.InstancedMesh(
-      trackGeo(mergeAndDispose(gangwayMetalParts)),
-      stainlessMat,
-      GANGWAY_CENTERS_Z.length,
-    );
-    for (let i = 0; i < GANGWAY_CENTERS_Z.length; i++) {
-      dummy.position.set(0, 0, GANGWAY_CENTERS_Z[i]);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      gangwayBellowsInst.setMatrixAt(i, dummy.matrix);
-      gangwayMetalInst.setMatrixAt(i, dummy.matrix);
-    }
-    gangwayBellowsInst.instanceMatrix.needsUpdate = true;
-    gangwayMetalInst.instanceMatrix.needsUpdate = true;
-    root.add(gangwayBellowsInst, gangwayMetalInst);
+    const addGangwayInstanced = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
+      const inst = new THREE.InstancedMesh(geo, mat, GANGWAY_CENTERS_Z.length);
+      for (let i = 0; i < GANGWAY_CENTERS_Z.length; i++) {
+        dummy.position.set(0, 0, GANGWAY_CENTERS_Z[i]);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      root.add(inst);
+      return inst;
+    };
+
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayBellowsParts)), gangwayMat);
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayMetalParts)), stainlessMat);
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayWhiteParts)), bodyWhiteMat);
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayIntWallParts)), interiorWallMat);
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayTrimParts)), windowTrimMat);
+    addGangwayInstanced(trackGeo(mergeAndDispose(gangwayLedParts)), carEndLedMat);
 
     // =========================================================================
     // 3. SCULPTED HYUNDAI ROTEM M7 AERODYNAMIC DRIVERLESS NOSES
@@ -1502,7 +1600,7 @@ export class TrainBuilder {
     noseBlackParts.push(boxPart(2.68, 0.18, 0.26, 0, 2.22, 1.24, -0.22));
     // Lower windshield sill & black central inverted-trapezoid apron (carries silver İBB emblem!)
     noseBlackParts.push(boxPart(2.74, 0.16, 0.26, 0, 0.92, 1.42, -0.16));
-    // Sculpted central glossy black V-apron sweeping down between the angled turquoise cheeks
+    // Sculpted central glossy black V-apron sweeping down between the angled turquoise cheeks (front z <= 1.54)
     const centerMaskShape = new THREE.Shape();
     centerMaskShape.moveTo(-1.34, 0.94);
     centerMaskShape.lineTo(1.34, 0.94);
@@ -1510,20 +1608,20 @@ export class TrainBuilder {
     centerMaskShape.lineTo(-0.46, 0.36);
     centerMaskShape.closePath();
     const centerMaskGeo = new THREE.ExtrudeGeometry(centerMaskShape, {
-      depth: 0.22,
+      depth: 0.16,
       bevelEnabled: true,
-      bevelThickness: 0.03,
-      bevelSize: 0.025,
+      bevelThickness: 0.02,
+      bevelSize: 0.02,
       bevelSegments: 2,
     });
-    centerMaskGeo.translate(0, 0, 1.34);
+    centerMaskGeo.translate(0, 0, 1.36);
     noseBlackParts.push(centerMaskGeo);
 
     // Glossy dark lower front skirt bumper framing the recessed central coupler pocket
-    noseBlackParts.push(boxPart(2.76, 0.32, 0.34, 0, 0.20, 1.39));
+    noseBlackParts.push(boxPart(2.76, 0.32, 0.34, 0, 0.20, 1.37));
     // Left & right sculpted lower bumper pods flanking central coupler bay (x in [-0.50, +0.50])
-    noseBlackParts.push(boxPart(0.92, 0.72, 0.36, -0.94, -0.32, 1.38));
-    noseBlackParts.push(boxPart(0.92, 0.72, 0.36, 0.94, -0.32, 1.38));
+    noseBlackParts.push(boxPart(0.92, 0.72, 0.36, -0.94, -0.32, 1.36));
+    noseBlackParts.push(boxPart(0.92, 0.72, 0.36, 0.94, -0.32, 1.36));
     // Recessed coupler bay back wall
     noseBlackParts.push(boxPart(1.04, 0.74, 0.12, 0, -0.32, 1.18));
 
@@ -1531,14 +1629,14 @@ export class TrainBuilder {
     for (const sx of [-1, 1]) {
       for (let slat = 0; slat < 4; slat++) {
         noseCouplerParts.push(
-          boxPart(0.44, 0.036, 0.08, sx * 0.92, -0.08 - slat * 0.095, 1.56),
+          boxPart(0.44, 0.036, 0.08, sx * 0.92, -0.08 - slat * 0.095, 1.55),
         );
       }
     }
 
-    // --- 3c. Signature Angled Turquoise/Cyan Cheek Wedges + White Borders (refs/M7_Kağıthane_Station.jpeg) ---
+    // --- 3c. Signature Angled Turquoise/Cyan Cheek Wedges + White Borders (cleanly layered in Z >= 0.016m) ---
     for (const sx of [-1, 1]) {
-      // White outer framing chevron behind the turquoise cheek
+      // White outer framing chevron (front z = 1.564)
       const whiteCheek = new THREE.Shape();
       whiteCheek.moveTo(sx * 1.44, 0.94);
       whiteCheek.lineTo(sx * 0.40, 0.58);
@@ -1546,16 +1644,16 @@ export class TrainBuilder {
       whiteCheek.lineTo(sx * 1.44, 0.08);
       whiteCheek.closePath();
       const whiteCheekGeo = new THREE.ExtrudeGeometry(whiteCheek, {
-        depth: 0.12,
+        depth: 0.09,
         bevelEnabled: true,
-        bevelThickness: 0.02,
-        bevelSize: 0.015,
+        bevelThickness: 0.014,
+        bevelSize: 0.014,
         bevelSegments: 2,
       });
-      whiteCheekGeo.translate(0, 0, 1.41);
+      whiteCheekGeo.translate(0, 0, 1.46);
       noseWhiteParts.push(whiteCheekGeo);
 
-      // Bold vibrant Hyundai Rotem turquoise/cyan cheek wedge sweeping into the slanted headlight housing
+      // Bold vibrant Hyundai Rotem turquoise/cyan cheek wedge (front z = 1.584)
       const cyanCheek = new THREE.Shape();
       cyanCheek.moveTo(sx * 1.45, 0.84);
       cyanCheek.lineTo(sx * 0.48, 0.55);
@@ -1563,40 +1661,35 @@ export class TrainBuilder {
       cyanCheek.lineTo(sx * 1.45, 0.18);
       cyanCheek.closePath();
       const cyanCheekGeo = new THREE.ExtrudeGeometry(cyanCheek, {
-        depth: 0.085,
+        depth: 0.064,
         bevelEnabled: true,
-        bevelThickness: 0.012,
+        bevelThickness: 0.01,
         bevelSize: 0.01,
         bevelSegments: 2,
       });
-      cyanCheekGeo.translate(0, 0, 1.47);
+      cyanCheekGeo.translate(0, 0, 1.51);
       noseCyanParts.push(cyanCheekGeo);
 
-      // Slanted chrome-rimmed headlight bezel surround (sloped higher toward outer corner!)
+      // Slanted chrome-rimmed headlight bezel surround (front z = 1.605)
       noseStainlessParts.push(
-        boxPart(0.68, 0.25, 0.06, sx * 0.92, 0.57, 1.54, 0, -sx * 0.14, sx * 0.24),
+        boxPart(0.68, 0.25, 0.04, sx * 0.92, 0.57, 1.585, 0, -sx * 0.14, sx * 0.24),
       );
-      // Recessed glossy black headlight housing interior
+      // Recessed glossy black headlight housing interior (front z = 1.616)
       noseBlackParts.push(
-        boxPart(0.62, 0.19, 0.05, sx * 0.92, 0.57, 1.555, 0, -sx * 0.14, sx * 0.24),
+        boxPart(0.62, 0.19, 0.024, sx * 0.92, 0.57, 1.604, 0, -sx * 0.14, sx * 0.24),
       );
     }
 
     // --- 3d. Detailed 3D Scharfenberg Automatic Front Coupler Assembly ---
-    // Heavy central cast-steel draft bar & support yoke
     noseCouplerParts.push(boxPart(0.26, 0.22, 0.52, 0, -0.46, 1.46));
-    // Main sculpted mechanical coupler head housing
     noseCouplerParts.push(boxPart(0.42, 0.30, 0.26, 0, -0.46, 1.78));
-    // Iconic Scharfenberg protruding conical centering pin & matching female cone socket
     noseCouplerParts.push(
       cylPart(0.032, 0.075, 0.14, 12, -0.10, -0.46, 1.96, Math.PI / 2),
     );
     noseCouplerParts.push(
       cylPart(0.075, 0.055, 0.08, 12, 0.10, -0.46, 1.92, Math.PI / 2),
     );
-    // Lower rectangular electrical contact box directly underneath coupler head
     noseCouplerParts.push(boxPart(0.46, 0.16, 0.22, 0, -0.69, 1.77));
-    // Twin curved braided pneumatic/electrical jumper hoses dropping from pocket into coupler
     noseCouplerParts.push(
       hosePart([-0.24, -0.14, 1.28], [-0.26, -0.44, 1.44], [-0.15, -0.46, 1.66], 0.036),
     );
@@ -1609,11 +1702,8 @@ export class TrainBuilder {
     noseBlackParts.push(cylPart(0.025, 0.025, 0.05, 8, -0.40, 0.99, 1.48, Math.PI / 2));
 
     // --- 3f. Interior Driverless Observation Console, Sealed Ceiling Coves & Passenger Barrier ---
-    // Low ergonomic console cabinet (keeps panoramic view completely open above y = 0.90!)
     noseConsoleParts.push(boxPart(2.58, 0.84, 0.68, 0, 0.47, 0.86));
-    // Sloped upper instrument cover cowl beneath windshield sill
     noseConsoleParts.push(boxPart(2.54, 0.09, 0.56, 0, 0.91, 1.04, 0.16));
-    // Passenger brushed stainless-steel leaning handrail + posts right behind console
     noseStainlessParts.push(
       cylPart(0.022, 0.022, 2.56, 10, 0, 1.24, 0.40, 0, 0, Math.PI / 2),
     );
@@ -1621,24 +1711,23 @@ export class TrainBuilder {
     noseStainlessParts.push(cylPart(0.018, 0.018, 0.42, 8, 1.22, 1.04, 0.40));
     noseStainlessParts.push(cylPart(0.018, 0.018, 0.42, 8, 0, 1.04, 0.40));
 
-    // Sealed interior nose ceiling coves & header soffit (prevents any sky gap above windshield!)
+    // Sealed interior nose ceiling coves & header soffit (clears curved ceiling crown y=2.40 completely!)
     for (const sx of [-1, 1]) {
       noseInteriorParts.push(
-        boxPart(coveLen + 0.12, 0.06, 1.32, sx * 0.98, 2.13, 0.64, 0, 0, -sx * coveAngle),
+        boxPart(coveLen + 0.04, 0.04, 1.24, sx * coveMidX, coveMidY, 0.62, 0, 0, -sx * coveAngle),
       );
-      // Interior roof-shoulder triangular cheek seal above A-pillar
-      noseInteriorParts.push(boxPart(0.55, 0.36, 1.32, sx * 1.15, 2.34, 0.64));
+      noseInteriorParts.push(boxPart(0.50, 0.30, 1.24, sx * 1.15, 2.40, 0.62));
     }
-    // Full-width interior nose upper soffit slab sealing curved spine to forehead shell
-    noseInteriorParts.push(boxPart(2.76, 0.14, 1.34, 0, 2.38, 0.65));
-    // Dark interior brow visor sealing windshield top edge directly to soffit
-    noseBlackParts.push(boxPart(2.72, 0.28, 0.16, 0, 2.28, 1.20));
+    // Full-width interior nose upper soffit slab cleanly ABOVE curved ceiling crown (y bottom = 2.42 > 2.40!)
+    noseInteriorParts.push(boxPart(2.76, 0.12, 1.30, 0, 2.48, 0.64));
+    // Dark interior brow visor sealing windshield top edge cleanly to soffit
+    noseBlackParts.push(boxPart(2.72, 0.24, 0.16, 0, 2.28, 1.20));
 
-    // Nose floor & ceiling continuation
+    // Nose floor & ceiling continuation (seamlessly matches car ceiling spine yEdge=2.33, yCrown=2.40)
     const noseFloorGeo = trackGeo(new THREE.BoxGeometry(2.74, 0.2, 1.36)).translate(0, -0.05, 0.68);
     const noseCeilingGeo = trackGeo(
-      buildCurvedCeilingSpine(1.26, 0.56, 2.275, 2.345, 8),
-    ).translate(0, 0, 0.63);
+      buildCurvedCeilingSpine(1.24, 0.64, 2.33, 2.40, 8),
+    ).translate(0, 0, 0.62);
 
     addNoseInstanced(trackGeo(mergeAndDispose(noseWhiteParts)), bodyWhiteMat);
     addNoseInstanced(trackGeo(mergeAndDispose(noseBlackParts)), blackMaskMat);
@@ -1660,75 +1749,72 @@ export class TrainBuilder {
       handrailGlassMat,
     );
 
-    // Recessed dark glossy oval/pill bezel + glowing amber dot-matrix LED destination sign
+    // Recessed dark glossy oval/pill bezel + glowing amber dot-matrix LED destination sign (+0.017m separation!)
     const pillRimGeo = trackGeo(new THREE.CircleGeometry(0.66, 36));
     pillRimGeo.scale(1.06, 0.25, 1);
     pillRimGeo.rotateX(-0.32);
-    pillRimGeo.translate(0, 2.46, 1.245);
+    pillRimGeo.translate(0, 2.46, 1.258);
     addNoseInstanced(pillRimGeo, blackMaskMat);
 
     const pillDispGeo = trackGeo(new THREE.CircleGeometry(0.57, 36));
     pillDispGeo.scale(1.04, 0.21, 1);
     pillDispGeo.rotateX(-0.32);
-    pillDispGeo.translate(0, 2.46, 1.258);
+    pillDispGeo.translate(0, 2.46, 1.275);
     addNoseInstanced(pillDispGeo, destDisplayMat);
 
-    // Silver İBB emblem centered on the glossy black front mask
+    // Silver İBB emblem centered cleanly proud of the glossy black central V-apron (z=1.54 -> 1.562)
     const ibbPlaneGeo = trackGeo(new THREE.PlaneGeometry(0.24, 0.24));
     ibbPlaneGeo.rotateX(-0.08);
-    ibbPlaneGeo.translate(0, 0.56, 1.595);
+    ibbPlaneGeo.translate(0, 0.56, 1.565);
     addNoseInstanced(ibbPlaneGeo, ibbEmblemMat);
 
-    // Lower coupler yellow warning decal strip
+    // Lower coupler yellow warning decal strip (+0.016m clear of coupler box front z=1.88)
     const couplerWarnGeo = trackGeo(new THREE.PlaneGeometry(0.42, 0.11));
-    couplerWarnGeo.translate(0, -0.69, 1.886);
+    couplerWarnGeo.translate(0, -0.69, 1.898);
     addNoseInstanced(couplerWarnGeo, couplerWarnMat);
 
     // M7 pink square trainset ID sticker (`15`) in upper-right windshield corner
     const numStickerGeo = trackGeo(new THREE.PlaneGeometry(0.20, 0.20));
     numStickerGeo.rotateX(-0.18);
-    numStickerGeo.translate(0.92, 1.98, 1.29);
+    numStickerGeo.translate(0.92, 1.98, 1.295);
     addNoseInstanced(numStickerGeo, trainsetNumMat);
 
     // --- 3g. Separate Directional Headlight Main Beams, Cyan LED Brows & Inner Red Tail Lights ---
-    // Circular main LED projector headlamps (outer-center of each slanted cluster)
     const mainBeamGeo = trackGeo(
       mergeAndDispose([
-        cylPart(0.082, 0.082, 0.04, 16, -0.92, 0.555, 1.585, Math.PI / 2, -0.14),
-        cylPart(0.082, 0.082, 0.04, 16, 0.92, 0.555, 1.585, Math.PI / 2, 0.14),
+        cylPart(0.082, 0.082, 0.03, 16, -0.92, 0.555, 1.628, Math.PI / 2, -0.14),
+        cylPart(0.082, 0.082, 0.03, 16, 0.92, 0.555, 1.628, Math.PI / 2, 0.14),
       ]),
     );
     const mainBeamMat = trackMat(new THREE.MeshBasicMaterial({ toneMapped: false }));
     const mainBeamInst = addNoseInstanced(mainBeamGeo, mainBeamMat);
 
-    // Thin slanted cyan/white LED brow DRL strips along top edge of each headlight housing
     const drlBrowGeo = trackGeo(
       mergeAndDispose([
-        boxPart(0.60, 0.028, 0.03, -0.96, 0.66, 1.582, 0, 0.14, -0.24),
-        boxPart(0.60, 0.028, 0.03, 0.96, 0.66, 1.582, 0, -0.14, 0.24),
+        boxPart(0.60, 0.028, 0.024, -0.96, 0.66, 1.626, 0, 0.14, -0.24),
+        boxPart(0.60, 0.028, 0.024, 0.96, 0.66, 1.626, 0, -0.14, 0.24),
       ]),
     );
     const drlBrowMat = trackMat(new THREE.MeshBasicMaterial({ toneMapped: false }));
     const drlBrowInst = addNoseInstanced(drlBrowGeo, drlBrowMat);
 
-    // Inner circular red LED tail/marker lamps (inward side of each headlight cluster)
     const tailLampGeo = trackGeo(
       mergeAndDispose([
-        cylPart(0.052, 0.052, 0.04, 14, -0.71, 0.505, 1.59, Math.PI / 2, -0.14),
-        cylPart(0.052, 0.052, 0.04, 14, 0.71, 0.505, 1.59, Math.PI / 2, 0.14),
+        cylPart(0.052, 0.052, 0.03, 14, -0.71, 0.505, 1.632, Math.PI / 2, -0.14),
+        cylPart(0.052, 0.052, 0.03, 14, 0.71, 0.505, 1.632, Math.PI / 2, 0.14),
       ]),
     );
     const tailLampMat = trackMat(new THREE.MeshBasicMaterial({ toneMapped: false }));
     const tailLampInst = addNoseInstanced(tailLampGeo, tailLampMat);
 
-    const beamOnColor = new THREE.Color(2.2, 2.35, 2.55);
+    const beamOnColor = new THREE.Color(1.9, 2.05, 2.25);
     const beamOffColor = new THREE.Color(0.24, 0.28, 0.34);
-    const drlOnColor = new THREE.Color(0.95, 2.05, 2.45);
+    const drlOnColor = new THREE.Color(0.85, 1.85, 2.2);
     const drlOffColor = new THREE.Color(0.18, 0.24, 0.28);
-    const tailOnColor = new THREE.Color(2.4, 0.18, 0.18);
+    const tailOnColor = new THREE.Color(2.1, 0.18, 0.18);
     const tailOffColor = new THREE.Color(0.35, 0.06, 0.07);
 
-    // Subtle focused headlight glow sprites (keeps turquoise cheeks & windshield view crystal clear!)
+    // Subtle focused headlight glow sprites
     const noseASprites: THREE.Sprite[] = [];
     const noseBSprites: THREE.Sprite[] = [];
     for (const endSign of [1, -1]) {
@@ -1737,7 +1823,7 @@ export class TrainBuilder {
           new THREE.SpriteMaterial({
             map: glowTexture,
             color: endSign > 0 ? '#E4F8FF' : '#FF2E2E',
-            opacity: 0.56,
+            opacity: 0.48,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
             fog: false,
@@ -1745,8 +1831,8 @@ export class TrainBuilder {
           }),
         );
         const sprite = new THREE.Sprite(sm);
-        sprite.position.set(hx, 0.555, endSign * (TRAIN_BODY_END_Z + 1.62));
-        sprite.scale.setScalar(endSign > 0 ? 0.56 : 0.40);
+        sprite.position.set(hx, 0.555, endSign * (TRAIN_BODY_END_Z + 1.66));
+        sprite.scale.setScalar(endSign > 0 ? 0.52 : 0.38);
         root.add(sprite);
         if (endSign > 0) noseASprites.push(sprite);
         else noseBSprites.push(sprite);
@@ -1780,12 +1866,14 @@ export class TrainBuilder {
     root.add(pantoInst);
 
     // =========================================================================
-    // 5. PERSISTENT CABIN & FORWARD HEADLIGHT POINT LIGHTS (never toggled)
+    // 5. PERSISTENT CABIN & FORWARD HEADLIGHT POINT LIGHTS (2 cabin + 1 headlight = low GPU cost!)
     // =========================================================================
-    for (const lz of [-30, 0, 30]) {
-      const cabinLight = new THREE.PointLight('#F4F9FF', 5.6, 20, 1.45);
-      cabinLight.position.set(0, 2.08, lz);
+    const cabinLights: THREE.PointLight[] = [];
+    for (const lz of [-22, 22]) {
+      const cabinLight = new THREE.PointLight('#F4F9FF', 4.2, 48, 1.15);
+      cabinLight.position.set(0, 2.12, lz);
       root.add(cabinLight);
+      cabinLights.push(cabinLight);
     }
     // Single persistent forward LED headlight pool illuminating curved concrete tunnel walls ahead
     const forwardHeadlight = new THREE.PointLight('#E6F4FF', 28, 72, 1.28);
@@ -1794,29 +1882,29 @@ export class TrainBuilder {
 
     // =========================================================================
     // 6. REALISTIC HYUNDAI ROTEM SLIDING DOORS (16 double-doors per side = 32 leaves/side)
-    //    Built with real hollow window openings so passengers see cleanly through door glass!
+    //    Exterior livery sits strictly outside the white inner panel -> ZERO interior bleed-through
+    //    and ZERO door-pocket clipping against car exterior cladding!
     // =========================================================================
-    // White door structural body: lower panel (y=0.05..0.96), upper header (y=1.91..1.99), narrow side stiles
     const leafWhiteGeo = trackGeo(
       mergeAndDispose([
-        boxPart(0.042, 0.91, 0.69, 0, 0.505, 0),
-        boxPart(0.042, 0.08, 0.69, 0, 1.95, 0),
-        boxPart(0.042, 0.95, 0.11, 0, 1.435, -0.29),
-        boxPart(0.042, 0.95, 0.11, 0, 1.435, 0.29),
+        boxPart(0.036, 0.91, 0.69, 0, 0.505, 0),
+        boxPart(0.036, 0.08, 0.69, 0, 1.95, 0),
+        boxPart(0.036, 0.95, 0.11, 0, 1.435, -0.29),
+        boxPart(0.036, 0.95, 0.11, 0, 1.435, 0.29),
       ]),
     );
-    // Glossy black window surround frame (hollow around the 0.46 x 0.85 clear glass pane!) + lower skirt
+    // Exterior-only glossy black window surround & lower skirt (thickness 0.008 -> never bleeds inward!)
     const leafBlackBandGeo = trackGeo(
       mergeAndDispose([
-        boxPart(0.048, 0.06, 0.69, 0, 1.88, 0),
-        boxPart(0.048, 0.06, 0.69, 0, 0.99, 0),
-        boxPart(0.048, 0.84, 0.115, 0, 1.435, -0.288),
-        boxPart(0.048, 0.84, 0.115, 0, 1.435, 0.288),
-        boxPart(0.048, 0.14, 0.69, 0, 0.09, 0),
+        boxPart(0.008, 0.06, 0.69, 0, 1.88, 0),
+        boxPart(0.008, 0.06, 0.69, 0, 0.99, 0),
+        boxPart(0.008, 0.84, 0.115, 0, 1.435, -0.288),
+        boxPart(0.008, 0.84, 0.115, 0, 1.435, 0.288),
+        boxPart(0.008, 0.14, 0.69, 0, 0.09, 0),
       ]),
     );
-    const leafGlassGeo = trackGeo(boxPart(0.022, 0.84, 0.46, 0, 1.435, 0));
-    const leafStripeGeo = trackGeo(boxPart(0.048, 0.56, 0.69, 0, 0.50, 0));
+    const leafGlassGeo = trackGeo(boxPart(0.018, 0.84, 0.46, 0, 1.435, 0));
+    const leafStripeGeo = trackGeo(boxPart(0.008, 0.56, 0.69, 0, 0.50, 0));
 
     interface SideDoorsRuntime {
       side: TrainSide;
@@ -1857,7 +1945,10 @@ export class TrainBuilder {
     const updateDoorVisuals = (sd: SideDoorsRuntime, ratio: number): void => {
       sd.openRatio = Math.max(0, Math.min(1, ratio));
       const slide = sd.openRatio * DOOR_SLIDE;
-      const x = sd.xSign * 1.495;
+      // Inner face at 1.490 (> car exterior face 1.480 -> ZERO pocket clipping when open!)
+      const x = sd.xSign * 1.508;
+      // Exterior-only cladding sits strictly on the outside face (1.531) -> ZERO interior bleed-through!
+      const extCladX = sd.xSign * 1.531;
 
       let idx = 0;
       for (let i = 0; i < DOOR_CENTERS_Z.length; i++) {
@@ -1872,7 +1963,7 @@ export class TrainBuilder {
           sd.frames.setMatrixAt(idx, dummy.matrix);
           sd.glasses.setMatrixAt(idx, dummy.matrix);
 
-          dummy.position.set(x + sd.xSign * 0.002, 0, lz);
+          dummy.position.set(extCladX, 0, lz);
           dummy.updateMatrix();
           sd.blackBands.setMatrixAt(idx, dummy.matrix);
           sd.stripes.setMatrixAt(idx, dummy.matrix);
@@ -2091,11 +2182,11 @@ export class TrainBuilder {
 
       for (const s of noseASprites) {
         s.material.color.set(frontIsA ? '#E4F8FF' : '#FF2E2E');
-        s.scale.setScalar(frontIsA ? 0.56 : 0.40);
+        s.scale.setScalar(frontIsA ? 0.52 : 0.38);
       }
       for (const s of noseBSprites) {
         s.material.color.set(frontIsA ? '#FF2E2E' : '#E4F8FF');
-        s.scale.setScalar(frontIsA ? 0.40 : 0.56);
+        s.scale.setScalar(frontIsA ? 0.38 : 0.52);
       }
       forwardHeadlight.position.set(0, 1.55, travelSign * (TRAIN_NOSE_Z + 12.0));
     };
@@ -2119,8 +2210,8 @@ export class TrainBuilder {
       if (info.station.index === MECIDIYEKOY_STATION_INDEX) {
         const crossPlatformHint =
           info.serviceLine === 'MAIN'
-            ? 'Karşı Peron: Fulya - Yıldız Mekik'
-            : 'Karşı Peron: Mahmutbey Ana Hat';
+            ? 'Karşı Peron: Fulya - Yıldız'
+            : 'Karşı Peron: Mahmutbey';
         transferText = `${crossPlatformHint} · M2, Metrobüs`;
       }
 
@@ -2129,15 +2220,32 @@ export class TrainBuilder {
         direction: info.direction,
         serviceLine: info.serviceLine,
         destinationName: destName,
+        mode: info.mode,
         modeLabel,
         stationName: info.station.name,
         transferText,
-        currentIndex: info.station.index,
+        currentStationIndex: info.currentStationIndex,
+        nextStationIndex: info.nextStationIndex,
+        blinkOn: info.blinkOn,
+        isTerminal: info.isTerminal,
       });
 
       const shortMode =
         info.mode === 'next' ? 'Gelecek İstasyon' : info.isTerminal ? 'Son İstasyon' : 'İstasyon';
       carEndLed.update(shortMode, info.station.name, destName);
+    };
+
+    const updateScreens = (elapsedSec: number): void => {
+      coveInfo.update(elapsedSec);
+    };
+
+    const setOutdoorFactor = (outdoorFactor: number): void => {
+      const of = Math.max(0, Math.min(1, outdoorFactor));
+      // Smoothly attenuate interior cabin point lights in bright viaduct daylight so interior never overexposes
+      const cabinIntensity = 4.2 * (1 - of) + 2.4 * of;
+      for (let i = 0; i < cabinLights.length; i++) {
+        cabinLights[i].intensity = cabinIntensity;
+      }
     };
 
     const setDoorWarning = (level: number): void => {
@@ -2167,6 +2275,12 @@ export class TrainBuilder {
 
     const dispose = (): void => {
       detachCollision();
+      root.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
+      root.clear();
       for (const d of textureDisposers) d();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
@@ -2180,6 +2294,8 @@ export class TrainBuilder {
       isCollisionAttached: () => collisionAttached,
       setDirection,
       setRouteInfo,
+      updateScreens,
+      setOutdoorFactor,
       setDoorWarning,
       setHeadlightIntensity,
       isPointInside,

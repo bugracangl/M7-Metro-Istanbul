@@ -44,7 +44,7 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.localClippingEnabled = true;
@@ -52,8 +52,9 @@ export class GameEngine {
     this.renderer.setSize(width, height);
 
     // Explicit HalfFloatType MSAA render target preserves HDR > 1.0 values for selective optical bloom
+    const desiredSamples = pixelRatio > 1.5 ? 2 : 4;
     const samples = this.renderer.capabilities.isWebGL2
-      ? Math.min(4, this.renderer.capabilities.maxSamples || 0)
+      ? Math.min(desiredSamples, this.renderer.capabilities.maxSamples || 0)
       : 0;
     this.hdrTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
@@ -65,8 +66,8 @@ export class GameEngine {
     this.composer.setSize(width, height);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-    // Subtle high-threshold bloom: soft halo on ceiling LEDs, PAKS coves & train headlights without blurring signage
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.2, 0.26, 0.92);
+    // Strict selective HDR bloom (threshold >= 1.05, strength <= 0.16): ONLY true HDR emissives bloom, never sunlit walls/floors
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.14, 0.22, 1.05);
     this.composer.addPass(this.bloomPass);
 
     this.outputPass = new OutputPass();
